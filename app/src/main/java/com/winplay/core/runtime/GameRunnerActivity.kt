@@ -1172,7 +1172,6 @@ private fun GameRunnerHostScreen(
     onCaptureScreenshot: () -> Unit,
     onToggleSoftKeyboard: () -> Unit,
     onCopyLogs: () -> Unit,
-    onApplyAiDiagnosis: (AiDiagnosis) -> Unit,
     onReload: () -> Unit,
     onExit: () -> Unit
 ) {
