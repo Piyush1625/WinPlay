@@ -407,7 +407,7 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
     fun launchCompanionEngineApp(plugin: InstalledPluginInfo, game: GameEntity) {
         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("WinPlay Game Folder", game.rootPath))
-        val rtpRoot = settings.value.rtpRootPath
+        val rtpRoot = settings.value.rtpBaseDirPath
         val launchIntent = app.packageManager.getLaunchIntentForPackage(plugin.packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("winplay.game_dir", game.rootPath)
