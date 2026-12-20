@@ -409,11 +409,14 @@ private fun AmoledConsoleRootShell(
                     0 -> LibraryScreen(
                         games = games,
                         installedRuntimeCount = installedPlugins.size,
+                        totalModCount = allMods.size,
+                        totalSnapshotCount = allSnapshots.size,
                         searchQuery = searchQuery,
                         engineFilter = engineFilter,
                         gridView = settings.libraryGridView,
                         sortMode = settings.librarySortMode,
                         hasAllFilesAccess = hasAllFilesAccess,
+                        canLaunchInApp = viewModel::canLaunchInAppEngine,
                         onSearchChange = viewModel::setSearchQuery,
                         onEngineFilterChange = viewModel::setEngineFilter,
                         onToggleGridView = viewModel::setLibraryGridView,
@@ -425,7 +428,9 @@ private fun AmoledConsoleRootShell(
                         onPickZipArchive = onPickZipArchive,
                         onOpenGameDetail = { g -> selectedGameId = g.id },
                         onQuickPlay = { g -> onLaunchGame(g, false, false) },
+                        onPlayWithCheats = { g -> onLaunchGame(g, false, true) },
                         onToggleFavorite = viewModel::toggleFavorite,
+                        onOpenEnginesTab = { currentTab = 1 },
                         onOpenCheatsTab = { currentTab = 2 }
                     )
                     1 -> PluginHubScreen(

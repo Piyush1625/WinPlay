@@ -20,7 +20,10 @@ import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayPerformanceProfile
 import com.winplay.sdk.WinPlayTouchLayout
+import java.io.File
 import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
@@ -31,7 +34,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.io.File
 
 class RuntimeAndFeaturesTest {
 
@@ -289,5 +291,111 @@ class RuntimeAndFeaturesTest {
         val found = RenPyWebPackBuilder.findPosixGameDir(wrapperRoot)
         assertNotNull(found)
         assertEquals(innerGame.canonicalPath, found!!.canonicalPath)
+    }
+
+    @Test
+    fun localGameServerStreamsLargeRenPyAssetsWithoutChunkedHeaderConflict() {
+        val baseDir = tempFolder.newFolder("renpy_base")
+        val runtimePack = tempFolder.newFolder("renpy_runtime_pack")
+        File(runtimePack, "index.html").writeText(
+            """
+            <!doctype html>
+            <html>
+              <head><style>html { background: #444; }</style></head>
+              <body>
+                <div id="statusDiv"></div>
+                <script>navigator.serviceWorker.register('./service-worker.js');</script>
+              </body>
+            </html>
+            """.trimIndent()
+        )
+
+        val oneMb = 1024 * 1024
+        val dataPayload = ByteArray(oneMb) { i -> ((i * 31) and 0xFF).toByte() }
+        val zipPayload = ByteArray(oneMb) { i -> ((i * 17 + 7) and 0xFF).toByte() }
+        File(runtimePack, "renpy.data").writeBytes(dataPayload)
+        val fakeZip = File(tempFolder.root, "game.zip").apply { writeBytes(zipPayload) }
+
+        val port = LocalGameServer.deterministicPortForGame("straitened-times-test")
+        assertTrue(port in 46000..54999)
+        assertEquals(port, LocalGameServer.deterministicPortForGame("straitened-times-test"))
+
+        val vfs = ModOverlayVfs(baseDir = baseDir, modDirs = emptyList())
+        val server = LocalGameServer(
+            vfs = vfs,
+            entryRelativePath = "game",
+            isFlashSwf = false,
+            perfProfile = WinPlayPerformanceProfile(),
+            injectNodeNwPolyfill = false,
+            runtimePackDir = runtimePack,
+            renpyGameZip = fakeZip,
+            preferredPort = port
+        )
+
+        val launchUrl = server.start()
+        try {
+            // 1. Verify /game.zip streams 1 MB cleanly with exact Content-Length & ZERO Transfer-Encoding: chunked
+            val zipConn = (URL("${server.baseUrl}/game.zip").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            assertEquals(200, zipConn.responseCode)
+            assertEquals(oneMb.toString(), zipConn.getHeaderField("Content-Length"))
+            assertNull("Must NOT mix Transfer-Encoding with Content-Length!", zipConn.getHeaderField("Transfer-Encoding"))
+            assertEquals("require-corp", zipConn.getHeaderField("Cross-Origin-Embedder-Policy"))
+            val zipBytes = zipConn.inputStream.use { it.readBytes() }
+            assertEquals(oneMb, zipBytes.size)
+            assertTrue(zipPayload.contentEquals(zipBytes))
+            zipConn.disconnect()
+
+            // 2. Verify /renpy.data (1 MB static file > 256 KB) uses LocalFileContent with exact Content-Length
+            val dataConn = (URL("${server.baseUrl}/renpy.data").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            assertEquals(200, dataConn.responseCode)
+            assertEquals(oneMb.toString(), dataConn.getHeaderField("Content-Length"))
+            assertNull(dataConn.getHeaderField("Transfer-Encoding"))
+            val dataBytes = dataConn.inputStream.use { it.readBytes() }
+            assertEquals(oneMb, dataBytes.size)
+            assertTrue(dataPayload.contentEquals(dataBytes))
+            dataConn.disconnect()
+
+            // 3. Verify 206 Partial Content byte range also sets exact Content-Length with zero chunked encoding
+            val rangeConn = (URL("${server.baseUrl}/renpy.data").openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Range", "bytes=0-65535")
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            assertEquals(206, rangeConn.responseCode)
+            assertEquals("65536", rangeConn.getHeaderField("Content-Length"))
+            assertEquals("bytes 0-65535/$oneMb", rangeConn.getHeaderField("Content-Range"))
+            assertNull(rangeConn.getHeaderField("Transfer-Encoding"))
+            val slice = rangeConn.inputStream.use { it.readBytes() }
+            assertEquals(65536, slice.size)
+            rangeConn.disconnect()
+
+            // 4. Verify index.html injects pure-black AMOLED override & neutralizes ServiceWorker registration
+            val htmlConn = URL(launchUrl).openConnection() as HttpURLConnection
+            assertEquals(200, htmlConn.responseCode)
+            val html = htmlConn.inputStream.bufferedReader().use { it.readText() }
+            assertTrue(html.contains("/__winplay/shim.js"))
+            assertTrue(html.contains("winplay-amoled-override"))
+            assertTrue(html.contains("#ContextContainer"))
+            assertFalse(html.contains("navigator.serviceWorker.register("))
+            htmlConn.disconnect()
+
+            // 5. Verify shim.js includes unified boot hooks and disables Node polyfill for Ren'Py
+            val shimConn = URL("${server.baseUrl}/__winplay/shim.js").openConnection() as HttpURLConnection
+            assertEquals(200, shimConn.responseCode)
+            val shim = shimConn.inputStream.bufferedReader().use { it.readText() }
+            assertTrue(shim.contains("reportBootProgress"))
+            assertTrue(shim.contains("reportEngineReady"))
+            assertTrue(shim.contains("presplashEnd"))
+            assertTrue(shim.contains("if (!false || !nativeFs) return;"))
+            shimConn.disconnect()
+        } finally {
+            server.stop()
+        }
     }
 }

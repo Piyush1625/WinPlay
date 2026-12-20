@@ -38,7 +38,10 @@ class NodeJsPolyfillBridge(
     private val saveDir: File,
     private val onConsoleLog: (RuntimeConsoleEntry) -> Unit = {},
     private val onFpsUpdate: (Int) -> Unit = {},
-    private val onRpgStateSnapshot: (RpgMakerLiveState) -> Unit = {}
+    private val onRpgStateSnapshot: (RpgMakerLiveState) -> Unit = {},
+    private val onBootProgress: (Float, String) -> Unit = { _, _ -> },
+    private val onEngineReady: () -> Unit = {},
+    private val onBootError: (String) -> Unit = {}
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val vfsWriteOverlayDir = File(saveDir, "_vfs_writes")
@@ -211,6 +214,21 @@ class NodeJsPolyfillBridge(
         }
     }
 
+    @JavascriptInterface
+    fun reportBootProgress(fraction: Float, stage: String) {
+        onBootProgress(fraction.coerceIn(0f, 1f), stage.take(120))
+    }
+
+    @JavascriptInterface
+    fun reportEngineReady() {
+        onEngineReady()
+    }
+
+    @JavascriptInterface
+    fun reportBootError(message: String) {
+        onBootError(message.take(2048))
+    }
+
     companion object {
         const val JS_BRIDGE_NAME = "WinPlayNativeFs"
 
@@ -275,6 +293,107 @@ class NodeJsPolyfillBridge(
                       requestAnimationFrame(tick);
                     }
                     requestAnimationFrame(tick);
+                  })();
+
+                  // 2b. Unified Boot Progress & Engine Readiness Monitor (eliminates double loading screens)
+                  (function startUnifiedBootBridge() {
+                    let bootFinished = false;
+                    let bootErrored = false;
+                    let lastProgressSent = -1;
+
+                    function notifyProgress(frac, label) {
+                      if (bootFinished || !nativeFs || !nativeFs.reportBootProgress) return;
+                      const clamped = Math.max(0, Math.min(1, Number(frac) || 0));
+                      if (clamped >= lastProgressSent - 0.01) {
+                        lastProgressSent = Math.max(lastProgressSent, clamped);
+                        try { nativeFs.reportBootProgress(clamped, String(label || 'Loading engine...')); } catch (_) {}
+                      }
+                    }
+
+                    function notifyReady() {
+                      if (bootFinished) return;
+                      bootFinished = true;
+                      if (bootPollTimer) { clearInterval(bootPollTimer); bootPollTimer = null; }
+                      try {
+                        if (nativeFs && nativeFs.reportEngineReady) nativeFs.reportEngineReady();
+                      } catch (_) {}
+                    }
+
+                    function notifyError(msg) {
+                      if (bootFinished || bootErrored) return;
+                      bootErrored = true;
+                      if (bootPollTimer) { clearInterval(bootPollTimer); bootPollTimer = null; }
+                      try {
+                        if (nativeFs && nativeFs.reportBootError) nativeFs.reportBootError(String(msg || 'Engine failed to initialize.'));
+                      } catch (_) {}
+                    }
+
+                    function tryHookRenPy() {
+                      if (typeof window.presplashEnd === 'function' && !window.presplashEnd.__wpWrapped) {
+                        const origEnd = window.presplashEnd;
+                        window.presplashEnd = function() {
+                          try { origEnd.apply(this, arguments); } catch (_) {}
+                          notifyReady();
+                        };
+                        window.presplashEnd.__wpWrapped = true;
+                      }
+                      if (typeof window.progress === 'function' && !window.progress.__wpWrapped) {
+                        const origProg = window.progress;
+                        window.progress = function(done, total) {
+                          try { origProg.apply(this, arguments); } catch (_) {}
+                          if (total > 0) {
+                            const ratio = Math.max(0, Math.min(1, done / total));
+                            const txtEl = document.getElementById('statusTextDiv');
+                            const raw = txtEl ? (txtEl.textContent || '').trim().toLowerCase() : '';
+                            if (raw.includes('game')) {
+                              if (ratio >= 0.995) {
+                                notifyProgress(0.94, "Starting Ren'Py Python runtime...");
+                              } else {
+                                notifyProgress(0.45 + ratio * 0.45, "Loading game data (" + Math.round(ratio * 100) + "%)...");
+                              }
+                            } else {
+                              notifyProgress(ratio * 0.45, "Loading Ren'Py engine (" + Math.round(ratio * 100) + "%)...");
+                            }
+                          }
+                        };
+                        window.progress.__wpWrapped = true;
+                      }
+                    }
+
+                    let nonRenPyTicks = 0;
+                    let bootPollTimer = setInterval(function() {
+                      if (bootFinished) { clearInterval(bootPollTimer); bootPollTimer = null; return; }
+                      tryHookRenPy();
+
+                      const isRenPyPage = !!document.getElementById('statusProgress') || typeof window.presplashEnd === 'function';
+                      if (isRenPyPage) {
+                        const txtEl = document.getElementById('statusTextDiv');
+                        const raw = txtEl ? (txtEl.textContent || '').trim() : '';
+                        if (raw && /(could not|aborted unexpectedly|exited unexpectedly|traceback|does not support)/i.test(raw)) {
+                          sendLog('CRASH', [raw]);
+                          notifyError(raw);
+                        }
+                        return;
+                      }
+
+                      // RPG Maker MV / MZ: reveal as soon as SceneManager has booted its first scene
+                      if (window.SceneManager && window.SceneManager._scene) {
+                        notifyProgress(1.0, 'Engine ready');
+                        notifyReady();
+                        return;
+                      }
+
+                      // Standard HTML5 / Twine / Tyrano / WebGL pages
+                      if (document.readyState === 'complete') {
+                        nonRenPyTicks++;
+                        if (nonRenPyTicks >= 3) {
+                          notifyProgress(1.0, 'Engine ready');
+                          notifyReady();
+                        }
+                      }
+                    }, 150);
+
+                    document.addEventListener('DOMContentLoaded', tryHookRenPy);
                   })();
 
                   // 3. Optional Canvas 2D Fallback

@@ -29,6 +29,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -77,6 +78,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -150,7 +152,7 @@ class GameRunnerActivity : ComponentActivity() {
     private var audioFocusRequest: AudioFocusRequest? = null
     private var currentBridge: NodeJsPolyfillBridge? = null
 
-    private var activeGame: GameEntity? = null
+    private val activeGameState = mutableStateOf<GameEntity?>(null)
     private var sessionStartMs: Long = 0L
 
     private val consoleLogs = mutableStateListOf<RuntimeConsoleEntry>()
@@ -162,7 +164,8 @@ class GameRunnerActivity : ComponentActivity() {
     private val cheatProfileState = mutableStateOf(WinPlayCheatProfile())
     private val launchUrlState = mutableStateOf<String?>(null)
     private val loadErrorState = mutableStateOf<String?>(null)
-    private val bootProgressState = mutableFloatStateOf(0.08f)
+    private val engineReadyState = mutableStateOf(false)
+    private val bootProgressState = mutableFloatStateOf(0.06f)
     private val bootStatusState = mutableStateOf("Initializing WinPlay engine...")
     private val activeModCountState = mutableIntStateOf(0)
 
@@ -187,14 +190,17 @@ class GameRunnerActivity : ComponentActivity() {
 
         setContent {
             WinPlayTheme(darkTheme = true) {
-                val gameSnapshot = activeGame
-                if (gameSnapshot == null || (launchUrlState.value == null && loadErrorState.value == null)) {
+                val gameSnapshot = activeGameState.value
+                val bridgeSnapshot = currentBridge
+                if (gameSnapshot == null || (bridgeSnapshot == null && loadErrorState.value == null)) {
                     AmoledBootSplash(
                         game = gameSnapshot,
                         status = bootStatusState.value,
                         progress = bootProgressState.floatValue,
                         activeModCount = activeModCountState.intValue,
                         cheatsArmed = cheatProfileState.value.masterEnabled,
+                        errorCount = consoleLogs.count { it.level == "ERROR" || it.level == "CRASH" },
+                        onOpenLogs = null,
                         onCancel = { finish() }
                     )
                 } else {
@@ -202,7 +208,10 @@ class GameRunnerActivity : ComponentActivity() {
                         game = gameSnapshot,
                         launchUrl = launchUrlState.value,
                         loadError = loadErrorState.value,
-                        bridge = currentBridge!!,
+                        engineReady = engineReadyState.value,
+                        bootProgress = bootProgressState.floatValue,
+                        bootStatus = bootStatusState.value,
+                        bridge = bridgeSnapshot,
                         fps = liveFps.intValue,
                         activeModCount = activeModCountState.intValue,
                         touchLayout = touchLayoutState.value,
@@ -215,6 +224,17 @@ class GameRunnerActivity : ComponentActivity() {
                         initialEditing = openEditorImmediately,
                         initialCheatsDrawer = openCheatsImmediately,
                         onAttachWebView = { wv -> webView = wv },
+                        onNonRenPyPageFinished = {
+                            val eng = EngineType.byId(gameSnapshot.engineTypeId)
+                            if (eng != EngineType.RENPY_8 && eng != EngineType.RENPY_7) {
+                                webView?.postDelayed({
+                                    if (!engineReadyState.value) {
+                                        bootProgressState.floatValue = 1f
+                                        engineReadyState.value = true
+                                    }
+                                }, 900L)
+                            }
+                        },
                         onVirtualKey = { domKey, code, down -> injectVirtualKey(domKey, code, down) },
                         onTouchLayoutChanged = { updated -> touchLayoutState.value = updated },
                         onSaveTouchLayout = {
@@ -272,7 +292,12 @@ class GameRunnerActivity : ComponentActivity() {
                             cm.setPrimaryClip(ClipData.newPlainText("WinPlay Console Log", text))
                             Toast.makeText(this@GameRunnerActivity, "Copied ${consoleLogs.size} lines", Toast.LENGTH_SHORT).show()
                         },
-                        onReload = { webView?.reload() },
+                        onReload = {
+                            engineReadyState.value = false
+                            bootProgressState.floatValue = 0.54f
+                            bootStatusState.value = "Reloading game engine..."
+                            webView?.reload()
+                        },
                         onExit = { finish() }
                     )
                 }
@@ -286,7 +311,7 @@ class GameRunnerActivity : ComponentActivity() {
                 finish()
                 return@launch
             }
-            activeGame = game
+            activeGameState.value = game
             val appSettings = app.settingsStore.settings.first()
             val perf = game.perfProfile().let { p ->
                 p.copy(showFpsHud = p.showFpsHud && appSettings.defaultShowFpsHud)
@@ -307,8 +332,8 @@ class GameRunnerActivity : ComponentActivity() {
             gamepadProcessor = GamepadEventProcessor(pad)
             applyOrientation(perf.orientationMode)
 
-            bootProgressState.floatValue = 0.20f
-            bootStatusState.value = "Indexing game files & mods..."
+            bootProgressState.floatValue = 0.14f
+            bootStatusState.value = "Indexing game files & mod layers..."
 
             val enabledMods = app.repository.getEnabledModsForGame(game.id)
             val modDirs = enabledMods.map { File(it.modDirPath) }.filter { it.isDirectory }
@@ -335,7 +360,32 @@ class GameRunnerActivity : ComponentActivity() {
                     }
                 },
                 onFpsUpdate = { fps -> runOnUiThread { liveFps.intValue = fps } },
-                onRpgStateSnapshot = { state -> runOnUiThread { rpgState.value = state } }
+                onRpgStateSnapshot = { state -> runOnUiThread { rpgState.value = state } },
+                onBootProgress = { webFraction, stage ->
+                    runOnUiThread {
+                        if (!engineReadyState.value) {
+                            val mapped = 0.52f + webFraction.coerceIn(0f, 1f) * 0.46f
+                            if (mapped >= bootProgressState.floatValue) {
+                                bootProgressState.floatValue = mapped
+                            }
+                            if (stage.isNotBlank()) bootStatusState.value = stage
+                        }
+                    }
+                },
+                onEngineReady = {
+                    runOnUiThread {
+                        bootProgressState.floatValue = 1.0f
+                        bootStatusState.value = "Ready"
+                        engineReadyState.value = true
+                    }
+                },
+                onBootError = { msg ->
+                    runOnUiThread {
+                        if (!engineReadyState.value && loadErrorState.value == null) {
+                            loadErrorState.value = msg
+                        }
+                    }
+                }
             )
 
             val engineType = EngineType.byId(game.engineTypeId)
@@ -346,10 +396,10 @@ class GameRunnerActivity : ComponentActivity() {
                 runtimePackDir = app.runtimePacks.getRuntimeDir(engineType.pluginEngineId)
                     ?: app.runtimePacks.getRuntimeDir(EngineType.RENPY_8.pluginEngineId)
                 if (runtimePackDir == null) {
-                    loadErrorState.value = "Ren'Py Engine Pack not installed. Open Plugin Hub and tap Download on 'Ren'Py 8.3 Instant Engine Pack'."
+                    loadErrorState.value = "Ren'Py Engine Pack not installed. Open Engines and tap Download on 'Ren'Py 8.3 Instant Engine Pack'."
                     return@launch
                 }
-                bootStatusState.value = "Packaging Ren'Py game assets..."
+                bootStatusState.value = "Mounting Ren'Py game assets..."
                 val packRes = withContext(Dispatchers.IO) {
                     RenPyWebPackBuilder.buildOrReuseGameZip(
                         gameId = game.id,
@@ -360,7 +410,7 @@ class GameRunnerActivity : ComponentActivity() {
                         treeUriString = game.treeUri,
                         onProgress = { p, label ->
                             runOnUiThread {
-                                bootProgressState.floatValue = 0.25f + p * 0.65f
+                                bootProgressState.floatValue = 0.14f + p * 0.34f
                                 bootStatusState.value = label
                             }
                         }
@@ -375,8 +425,12 @@ class GameRunnerActivity : ComponentActivity() {
                 runtimePackDir = app.runtimePacks.getRuntimeDir(EngineType.FLASH_SWF.pluginEngineId)
             }
 
-            bootProgressState.floatValue = 0.94f
-            bootStatusState.value = "Starting embedded local server..."
+            bootProgressState.floatValue = 0.50f
+            bootStatusState.value = if (engineType == EngineType.RENPY_8 || engineType == EngineType.RENPY_7) {
+                "Starting Ren'Py WebAssembly runtime..."
+            } else {
+                "Booting embedded game engine..."
+            }
 
             val isRpgMakerWeb = engineType == EngineType.RPG_MAKER_MV || engineType == EngineType.RPG_MAKER_MZ
             val server = LocalGameServer(
@@ -387,7 +441,8 @@ class GameRunnerActivity : ComponentActivity() {
                 initialCheatProfile = effectiveCheat,
                 injectNodeNwPolyfill = isRpgMakerWeb,
                 runtimePackDir = runtimePackDir,
-                renpyGameZip = renpyZip
+                renpyGameZip = renpyZip,
+                preferredPort = LocalGameServer.deterministicPortForGame(game.id)
             )
             val url = withContext(Dispatchers.IO) {
                 runCatching { server.start() }
@@ -499,7 +554,7 @@ class GameRunnerActivity : ComponentActivity() {
     override fun onResume() { super.onResume(); enterImmersiveMode(); webView?.onResume() }
 
     override fun onDestroy() {
-        val game = activeGame
+        val game = activeGameState.value
         val elapsed = (System.currentTimeMillis() - sessionStartMs).coerceAtLeast(0L)
         if (game != null && elapsed > 1000L) {
             val app = WinPlayApp.from(this)
@@ -556,12 +611,14 @@ private fun AmoledBootSplash(
     progress: Float,
     activeModCount: Int,
     cheatsArmed: Boolean,
+    errorCount: Int = 0,
+    onOpenLogs: (() -> Unit)? = null,
     onCancel: () -> Unit
 ) {
     val engine = remember(game?.engineTypeId) { game?.let { EngineType.byId(it.engineTypeId) } }
     val pct = (progress * 100f).toInt().coerceIn(0, 100)
-    val stage1Done = progress >= 0.24f
-    val stage2Done = progress >= 0.90f
+    val stage1Done = progress >= 0.14f
+    val stage2Done = progress >= 0.50f
     val stage3Done = progress >= 0.99f
 
     Box(
@@ -570,21 +627,34 @@ private fun AmoledBootSplash(
             .background(WinPlayColors.AmoledBlack)
             .padding(24.dp)
     ) {
-        // Subtle top-right Cancel exit
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(WinPlayColors.SurfaceLow)
-                .border(1.dp, WinPlayColors.HairlineBorder, CircleShape)
-                .clickable(onClick = onCancel)
+        // Subtle top-right action cluster (Error Logs pill if errors occur + Cancel exit)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.align(Alignment.TopEnd)
         ) {
-            Icon(Icons.Rounded.Close, contentDescription = "Cancel Launch", tint = WinPlayColors.TextSecondary, modifier = Modifier.size(16.dp))
+            if (errorCount > 0 && onOpenLogs != null) {
+                WinPlayFilterPill(
+                    label = "Logs ($errorCount)",
+                    selected = true,
+                    onClick = onOpenLogs,
+                    accent = WinPlayColors.StatusRed
+                )
+            }
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(WinPlayColors.SurfaceLow)
+                    .border(1.dp, WinPlayColors.HairlineBorder, CircleShape)
+                    .clickable(onClick = onCancel)
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = "Cancel Launch", tint = WinPlayColors.TextSecondary, modifier = Modifier.size(16.dp))
+            }
         }
 
-        // Structured Horizontal Console Launch Card
+        // Structured Horizontal Console Launch Card (SINGLE unified loading experience)
         WinPlayGlassCard(
             cornerRadius = 18.dp,
             modifier = Modifier
@@ -634,7 +704,7 @@ private fun AmoledBootSplash(
                     }
                 }
 
-                // Right: Structured Launch Pipeline
+                // Right: Unified 3-Stage Launch Pipeline
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -668,11 +738,22 @@ private fun AmoledBootSplash(
 
                     WinPlayAnimatedProgressBar(progress = progress, accent = WinPlayColors.AccentWhite)
 
-                    // 3-Stage Live Pipeline Checklist
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        BootStageRow("Storage & mod layers indexed", stage1Done, !stage1Done)
-                        BootStageRow(status, stage2Done, stage1Done && !stage2Done)
-                        BootStageRow("Start embedded local engine", stage3Done, stage2Done && !stage3Done)
+                        BootStageRow(
+                            label = "Storage & mod layers indexed",
+                            done = stage1Done,
+                            active = !stage1Done
+                        )
+                        BootStageRow(
+                            label = if (!stage2Done && stage1Done) status else "Game assets mounted & local server live",
+                            done = stage2Done,
+                            active = stage1Done && !stage2Done
+                        )
+                        BootStageRow(
+                            label = if (stage2Done && !stage3Done) status else "Initialize runtime & render first frame",
+                            done = stage3Done,
+                            active = stage2Done && !stage3Done
+                        )
                     }
                 }
             }
@@ -726,7 +807,10 @@ private fun GameRunnerHostScreen(
     game: GameEntity,
     launchUrl: String?,
     loadError: String?,
-    bridge: NodeJsPolyfillBridge,
+    engineReady: Boolean,
+    bootProgress: Float,
+    bootStatus: String,
+    bridge: NodeJsPolyfillBridge?,
     fps: Int,
     activeModCount: Int,
     touchLayout: WinPlayTouchLayout,
@@ -739,6 +823,7 @@ private fun GameRunnerHostScreen(
     initialEditing: Boolean,
     initialCheatsDrawer: Boolean,
     onAttachWebView: (WebView) -> Unit,
+    onNonRenPyPageFinished: () -> Unit,
     onVirtualKey: (String, Int, Boolean) -> Unit,
     onTouchLayoutChanged: (WinPlayTouchLayout) -> Unit,
     onSaveTouchLayout: () -> Unit,
@@ -755,10 +840,21 @@ private fun GameRunnerHostScreen(
     onExit: () -> Unit
 ) {
     val controllers by controllersFlow.collectAsState()
-    var isEditingLayout by remember { mutableStateOf(initialEditing) }
-    var drawerOpen by remember { mutableStateOf(initialCheatsDrawer) }
+    var isEditingLayout by remember { mutableStateOf(false) }
+    var drawerOpen by remember { mutableStateOf(false) }
     var drawerTab by remember { mutableIntStateOf(if (initialCheatsDrawer) 1 else 0) }
     var showGamepadDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(engineReady) {
+        if (engineReady) {
+            if (initialEditing) isEditingLayout = true
+            if (initialCheatsDrawer) {
+                drawerTab = 1
+                drawerOpen = true
+                onRefreshRpgState()
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -780,14 +876,20 @@ private fun GameRunnerHostScreen(
                         Text("Runtime Setup Required", color = WinPlayColors.StatusRed, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text(loadError, color = WinPlayColors.TextSecondary, fontSize = 12.sp)
                         Spacer(Modifier.height(2.dp))
-                        WinPlayPlasmaButton(text = "Return to WinPlay", onClick = onExit, style = PlasmaButtonStyle.PRIMARY, compact = true)
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (consoleLogs.isNotEmpty()) {
+                                WinPlayPlasmaButton(text = "Copy Logs", onClick = onCopyLogs, icon = Icons.Rounded.ContentCopy, style = PlasmaButtonStyle.GHOST, compact = true)
+                            }
+                            WinPlayPlasmaButton(text = "Return to WinPlay", onClick = onExit, style = PlasmaButtonStyle.PRIMARY, compact = true)
+                        }
                     }
                 }
             }
             return@Box
         }
 
-        if (launchUrl != null) {
+        // 1. Live WebView Engine Layer (mounts immediately as soon as local server starts; loads cleanly under the single boot screen!)
+        if (launchUrl != null && bridge != null) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
@@ -820,6 +922,11 @@ private fun GameRunnerHostScreen(
                             }
                         }
                         webViewClient = object : WebViewClient() {
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                onNonRenPyPageFinished()
+                            }
+
                             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                                 if (request?.isForMainFrame == true) {
                                     bridge.reportConsoleMessage("CRASH", "WebView error ${error?.errorCode}: ${error?.description}")
@@ -831,8 +938,10 @@ private fun GameRunnerHostScreen(
                     }
                 }
             )
+        }
 
-            // Virtual Touch Controls ONLY rendered while the game is actually running
+        // 2. Virtual Touch Controls & Stealth Corner Triggers ONLY appear AFTER the engine renders its first frame!
+        if (engineReady) {
             VirtualTouchOverlay(
                 layout = touchLayout,
                 isEditing = isEditingLayout,
@@ -846,8 +955,8 @@ private fun GameRunnerHostScreen(
             )
         }
 
-        // STEALTH TRANSPARENT CORNER TRIGGERS (Keep gameplay completely unobstructed!)
-        if (!isEditingLayout && !drawerOpen) {
+        // STEALTH TRANSPARENT CORNER TRIGGERS (Only when game is live & playable!)
+        if (engineReady && !isEditingLayout && !drawerOpen) {
             // 1. Subtle Top-Left Menu Handle + Optional Minimal FPS Counter
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -909,6 +1018,28 @@ private fun GameRunnerHostScreen(
                     modifier = Modifier.size(15.dp)
                 )
             }
+        }
+
+        // 3. SINGLE Unified Pure-Black Boot Splash — overlays WebView until engineReady, then smoothly dissolves!
+        AnimatedVisibility(
+            visible = !engineReady && loadError == null,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(280)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            AmoledBootSplash(
+                game = game,
+                status = bootStatus,
+                progress = bootProgress,
+                activeModCount = activeModCount,
+                cheatsArmed = cheatProfile.masterEnabled,
+                errorCount = consoleLogs.count { it.level == "ERROR" || it.level == "CRASH" },
+                onOpenLogs = {
+                    drawerTab = 3
+                    drawerOpen = true
+                },
+                onCancel = onExit
+            )
         }
 
         // Pure Black AMOLED Slide-Out Console Tools & Live Cheat Drawer
