@@ -1,0 +1,72 @@
+name: WinPlay Cloud Plugin Factory
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_plugin:
+        description: 'Plugin target to build & verify'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - sample-plugin-stub
+          - manifest-verify
+
+jobs:
+  build-plugin-apks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout WinPlay
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Validate Hub Manifest Schema
+        run: |
+          python3 - << 'PY'
+          import json
+          with open("hub/plugins.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          assert "plugins" in data and isinstance(data["plugins"], list), "Missing plugins array"
+          for p in data["plugins"]:
+              for key in ("id", "engineId", "displayName", "versionName", "downloadUrl"):
+                  assert p.get(key), f"Missing required field '{key}' in plugin {p}"
+          print(f"Validated {len(data['plugins'])} plugin entries in hub/plugins.json")
+          PY
+
+      - name: Verify SDK Plugin Contract Tests
+        run: gradle :winplay-sdk:testDebugUnitTest --stacktrace
+
+      - name: Assemble Track B Reference Plugin APK
+        if: ${{ inputs.target_plugin == 'all' || inputs.target_plugin == 'sample-plugin-stub' }}
+        run: gradle :sample-plugin-stub:assembleDebug --stacktrace
+
+      - name: Compute Real SHA-256 Checksums & Verified Factory Manifest
+        run: |
+          mkdir -p dist-plugins
+          if ls sample-plugin-stub/build/outputs/apk/debug/*.apk 1> /dev/null 2>&1; then
+            cp sample-plugin-stub/build/outputs/apk/debug/*.apk dist-plugins/WinPlay-TrackB-ReferencePlugin-v5.0.0.apk
+          fi
+          (cd dist-plugins && sha256sum *.apk > SHA256SUMS.txt 2>/dev/null || echo "# Manifest-only verification run" > SHA256SUMS.txt)
+          cp hub/plugins.json dist-plugins/plugins-verified.json
+          cat dist-plugins/SHA256SUMS.txt
+          ls -lh dist-plugins/
+
+      - name: Upload Cloud Plugin Factory Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinPlay-Plugin-Factory-v5.0.0
+          path: dist-plugins/
+          retention-days: 30

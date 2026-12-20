@@ -59,6 +59,12 @@ object PreFlightChecker {
         val engine = EngineType.byId(game.engineTypeId)
         val root = File(game.rootPath)
 
+        items += PreFlightCheckItem(
+            "Execution Track (${engine.track.badge})",
+            "WP-${engine.serialCode} • ${engine.track.label}",
+            PreFlightStatus.READY
+        )
+
         val hasAllFiles = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else true
@@ -83,7 +89,18 @@ object PreFlightChecker {
                 EngineType.RENPY_8, EngineType.RENPY_7 -> {
                     val gDir = RenPyWebPackBuilder.findPosixGameDir(root)
                     if (gDir != null) {
-                        items += PreFlightCheckItem("Ren'Py Game Directory", "Verified '${gDir.name}/' on storage.", PreFlightStatus.READY)
+                        val approxBytes = runCatching {
+                            gDir.walkTopDown().maxDepth(3).filter { it.isFile }.sumOf { it.length() }
+                        }.getOrDefault(0L)
+                        val approxMb = approxBytes / (1024L * 1024L)
+                        items += PreFlightCheckItem("Ren'Py Game Directory", "Verified '${gDir.name}/' (${approxMb} MB) on storage.", PreFlightStatus.READY)
+                        if (approxMb > 150L && !hasExternalPluginOrContainer) {
+                            items += PreFlightCheckItem(
+                                "Large VN (${approxMb} MB) — Track B Recommended",
+                                "Titles over 150 MB may trigger Android WebView OOM in Track A. Install the Track B Native ARM64 Ren'Py Plugin for instant ~2s boot.",
+                                PreFlightStatus.WARNING
+                            )
+                        }
                     } else if (game.treeUri.isNotBlank()) {
                         items += PreFlightCheckItem("Ren'Py SAF Bridge", "Using Android SAF fallback (slower than POSIX).", PreFlightStatus.WARNING)
                     } else {

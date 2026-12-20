@@ -74,37 +74,8 @@ fun WinPlayAtmosphericCanvas(
         Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
         return
     }
-    Box(modifier = modifier.fillMaxSize().background(WinPlayColors.ObsidianVoid)) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(WinPlayColors.AccentIndigo.copy(alpha = 0.16f), Color.Transparent),
-                    center = Offset(size.width * 0.12f, size.height * 0.06f),
-                    radius = size.width * 0.85f
-                ),
-                center = Offset(size.width * 0.12f, size.height * 0.06f),
-                radius = size.width * 0.85f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(WinPlayColors.AccentCyan.copy(alpha = 0.10f), Color.Transparent),
-                    center = Offset(size.width * 0.92f, size.height * 0.28f),
-                    radius = size.width * 0.72f
-                ),
-                center = Offset(size.width * 0.92f, size.height * 0.28f),
-                radius = size.width * 0.72f
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(WinPlayColors.AccentViolet.copy(alpha = 0.08f), Color.Transparent),
-                    center = Offset(size.width * 0.50f, size.height * 0.95f),
-                    radius = size.width * 0.80f
-                ),
-                center = Offset(size.width * 0.50f, size.height * 0.95f),
-                radius = size.width * 0.80f
-            )
-        }
-    }
+    // WinPlay v5.0: True Pure AMOLED (#000000) pixel-off canvas for maximum OLED contrast & zero washout.
+    Box(modifier = modifier.fillMaxSize().background(WinPlayColors.AmoledVoid))
 }
 
 @Composable
@@ -506,7 +477,7 @@ fun WinPlayFloatingDock(
                 .clip(RoundedCornerShape(24.dp))
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xE8161E31), Color(0xF20B0F1A))
+                        listOf(Color(0xEB0F0F13), Color(0xF5000000))
                     )
                 )
                 .border(1.dp, WinPlayColors.SpecularBorderBrush, RoundedCornerShape(24.dp))
@@ -715,6 +686,60 @@ fun WinPlayAnimatedProgressBar(
                 .clip(CircleShape)
                 .background(Brush.horizontalGradient(listOf(WinPlayColors.AccentIndigo, accent)))
         )
+    }
+}
+
+/**
+ * Tactile Cyber-Deck Digital Cartridge Top Hardware Pin Bar (WinPlay v5.0).
+ * Displays an engine-coded luminous connector strip + subtle hardware serial code (RPY8, RMMZ, RGSS, GDT4, WIN).
+ */
+@Composable
+fun DigitalCartridgePinBar(
+    accent: Color,
+    serialCode: String,
+    trackLabel: String = "",
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            modifier = Modifier.fillMaxWidth().height(3.dp)
+        ) {
+            Box(modifier = Modifier.weight(0.42f).fillMaxSize().background(accent))
+            Box(modifier = Modifier.weight(0.14f).fillMaxSize().background(accent.copy(alpha = 0.45f)))
+            Box(modifier = Modifier.weight(0.14f).fillMaxSize().background(accent.copy(alpha = 0.25f)))
+            Box(modifier = Modifier.weight(0.30f).fillMaxSize().background(WinPlayColors.AmoledHairline))
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(WinPlayColors.AmoledSurfaceLow)
+                .padding(horizontal = 9.dp, vertical = 4.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(accent))
+                Text(
+                    text = "WP-$serialCode",
+                    color = accent,
+                    fontSize = 8.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp
+                )
+            }
+            if (trackLabel.isNotBlank()) {
+                Text(
+                    text = trackLabel,
+                    color = WinPlayColors.TextMuted,
+                    fontSize = 8.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
     }
 }
 

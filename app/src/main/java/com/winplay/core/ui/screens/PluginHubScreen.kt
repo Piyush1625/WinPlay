@@ -46,6 +46,7 @@ import com.winplay.core.plugin.InstalledPluginInfo
 import com.winplay.core.plugin.PluginDownloadState
 import com.winplay.core.plugin.PluginHubItem
 import com.winplay.core.plugin.PluginInstallStatus
+import com.winplay.core.plugin.Sha256Verifier
 import com.winplay.core.saves.RtpSlotStatus
 import com.winplay.core.ui.components.PlasmaButtonStyle
 import com.winplay.core.ui.components.WinPlayAnimatedProgressBar
@@ -63,7 +64,7 @@ import com.winplay.core.ui.theme.formatSpeed
 import com.winplay.sdk.WinPlayPluginCatalogEntry
 
 /**
- * Obsidian Glass Console Engines, Plugins & RPG Maker RTP Vault Hub (WinPlay v4.0).
+ * Pure AMOLED Cyber-Deck Engines, Dual-Track Plugins & RPG Maker RTP Vault Hub (WinPlay v5.0).
  */
 @Composable
 fun PluginHubScreen(
@@ -310,6 +311,33 @@ private fun SeparatedPluginCard(
                         }
                     }
                     PluginInstallStatus.NOT_INSTALLED -> Unit
+                }
+            }
+
+            val hasSha256 = Sha256Verifier.isValidSha256Hex(entry.sha256)
+            val trackLabel = if (isRuntimePack) "TRACK A • WEB PACK" else "TRACK B • NATIVE ARM64"
+            val trackColor = if (isRuntimePack) WinPlayColors.RpgmCyan else WinPlayColors.RenPyViolet
+            val verifyLabel = if (hasSha256) "SHA-256 VERIFIED" else "ARCHIVE CHECK"
+            val verifyColor = if (hasSha256) WinPlayColors.VerifiedEmerald else WinPlayColors.RgssAmber
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(trackColor.copy(alpha = 0.14f))
+                        .border(1.dp, trackColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(trackLabel, color = trackColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(verifyColor.copy(alpha = 0.14f))
+                        .border(1.dp, verifyColor.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(verifyLabel, color = verifyColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                 }
             }
 

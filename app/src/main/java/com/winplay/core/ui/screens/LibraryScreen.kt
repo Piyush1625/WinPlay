@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.scanner.EngineType
+import com.winplay.core.ui.components.DigitalCartridgePinBar
 import com.winplay.core.ui.components.PlasmaButtonStyle
 import com.winplay.core.ui.components.WinPlayFilterPill
 import com.winplay.core.ui.components.WinPlayGlassCard
@@ -174,7 +175,7 @@ fun LibraryScreen(
                                         .border(1.dp, WinPlayColors.AccentIndigo.copy(alpha = 0.55f), CircleShape)
                                         .padding(horizontal = 6.dp, vertical = 1.dp)
                                 ) {
-                                    Text("v4.0", color = WinPlayColors.AccentCyan, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                                    Text("v5.0", color = WinPlayColors.PrimarySky, fontSize = 9.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
                                 }
                             }
                             Text(
@@ -454,7 +455,7 @@ private fun SpotlightHeroBanner(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color(0x2205060A), Color(0x9905060A), Color(0xF505060A))
+                        colors = listOf(Color(0x22000000), Color(0x99000000), Color(0xFA000000))
                     )
                 )
         )
@@ -469,7 +470,8 @@ private fun SpotlightHeroBanner(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HeroPill(engine.shortBadge, accent)
+                    HeroPill("WP-${engine.serialCode}", accent)
+                    HeroPill(engine.track.badge, WinPlayColors.TextSecondary)
                     HeroPill(if (canLaunchInApp) "READY" else "PLUGIN", if (canLaunchInApp) WinPlayColors.StatusGreen else WinPlayColors.StatusGold)
                 }
                 Row(
@@ -598,11 +600,16 @@ private fun ConsoleGamePosterCard(
         onClick = onOpenDetail
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+            DigitalCartridgePinBar(
+                accent = accent,
+                serialCode = engine.serialCode,
+                trackLabel = engine.track.badge
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(0.78f)
-                    .background(WinPlayColors.ObsidianVoid)
+                    .background(WinPlayColors.AmoledVoid)
             ) {
                 if (coverFile != null) {
                     AsyncImage(
@@ -619,7 +626,7 @@ private fun ConsoleGamePosterCard(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(
-                            Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC05060A)))
+                            Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000)))
                         )
                 )
 
@@ -721,57 +728,64 @@ private fun ConsoleGameListCard(
     val coverFile = remember(game.coverPath) { game.coverPath?.let { File(it) }?.takeIf { it.isFile } }
 
     WinPlayGlassCard(accentColor = accent, cornerRadius = 16.dp, onClick = onOpenDetail) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.fillMaxWidth().padding(10.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 58.dp, height = 74.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            DigitalCartridgePinBar(
+                accent = accent,
+                serialCode = engine.serialCode,
+                trackLabel = engine.track.badge
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(10.dp)
             ) {
-                if (coverFile != null) {
-                    AsyncImage(model = coverFile, contentDescription = game.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                } else {
-                    WinPlayProceduralCover(game.title, engine.shortBadge, accent, Modifier.fillMaxSize())
+                Box(
+                    modifier = Modifier
+                        .size(width = 58.dp, height = 74.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(11.dp))
+                ) {
+                    if (coverFile != null) {
+                        AsyncImage(model = coverFile, contentDescription = game.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    } else {
+                        WinPlayProceduralCover(game.title, engine.shortBadge, accent, Modifier.fillMaxSize())
+                    }
                 }
-            }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(game.title, color = WinPlayColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(engine.shortBadge, color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-                    Text("•", color = WinPlayColors.TextMuted, fontSize = 10.sp)
-                    Text(formatPlayTime(game.playTimeMs), color = WinPlayColors.TextSecondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
-                    Text("•", color = WinPlayColors.TextMuted, fontSize = 10.sp)
-                    Text(if (canLaunchInApp) "Ready" else "Plugin", color = if (canLaunchInApp) WinPlayColors.StatusGreen else WinPlayColors.StatusGold, fontSize = 10.sp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(game.title, color = WinPlayColors.TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(engine.shortBadge, color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
+                        Text("•", color = WinPlayColors.TextMuted, fontSize = 10.sp)
+                        Text(formatPlayTime(game.playTimeMs), color = WinPlayColors.TextSecondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                        Text("•", color = WinPlayColors.TextMuted, fontSize = 10.sp)
+                        Text(if (canLaunchInApp) "Ready" else "Plugin", color = if (canLaunchInApp) WinPlayColors.StatusGreen else WinPlayColors.StatusGold, fontSize = 10.sp)
+                    }
                 }
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(WinPlayColors.ObsidianElevated)
-                    .clickable(onClick = onToggleFavorite)
-            ) {
-                Icon(
-                    imageVector = if (game.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                    contentDescription = "Favorite",
-                    tint = if (game.isFavorite) WinPlayColors.StatusGold else WinPlayColors.TextMuted,
-                    modifier = Modifier.size(16.dp)
-                )
-            }
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(WinPlayColors.HeroPrimaryGradient)
-                    .clickable(onClick = onPlay)
-            ) {
-                Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(20.dp))
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(WinPlayColors.ObsidianElevated)
+                        .clickable(onClick = onToggleFavorite)
+                ) {
+                    Icon(
+                        imageVector = if (game.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        contentDescription = "Favorite",
+                        tint = if (game.isFavorite) WinPlayColors.StatusGold else WinPlayColors.TextMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(WinPlayColors.HeroPrimaryGradient)
+                        .clickable(onClick = onPlay)
+                ) {
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
             }
         }
     }

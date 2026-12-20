@@ -158,9 +158,12 @@ class LocalGameServer(
                 get("/game.zip") {
                     val t0 = System.currentTimeMillis()
                     val zip = renpyGameZip
-                    if (zip == null || !zip.isFile) {
+                    if (zip == null || !zip.isFile || zip.length() < 256L) {
                         recordTraffic("/game.zip", 404, "MISS", 0L, t0)
-                        call.respond(HttpStatusCode.NotFound, "Ren'Py game.zip not mounted")
+                        call.respond(
+                            HttpStatusCode.NotFound,
+                            "Ren'Py game.zip not mounted or empty. Tap Rebuild & Retry or install Track B Native Ren'Py Plugin."
+                        )
                         return@get
                     }
                     applySecurityHeaders(call, enableCoep = true)
@@ -584,12 +587,12 @@ class LocalGameServer(
               px = Math.max(0.06, Math.min(0.94, px + vx * spd));
               py = Math.max(0.12, Math.min(0.86, py + vy * spd));
               const w = canvas.width, h = canvas.height;
-              ctx.fillStyle = '#05060A'; ctx.fillRect(0,0,w,h);
+              ctx.fillStyle = '#000000'; ctx.fillRect(0,0,w,h);
               ctx.strokeStyle = 'rgba(99,102,241,0.08)'; ctx.lineWidth = 1;
               for(let x=0;x<w;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
               for(let y=0;y<h;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();}
               ctx.fillStyle = '#94A3B8'; ctx.font = (14*(devicePixelRatio||1))+'px system-ui'; ctx.textAlign='center';
-              ctx.fillText('WINPLAY v4 LIVE SANDBOX  •  Test Controls, Cheats & HUD', w/2, 42*(devicePixelRatio||1));
+              ctx.fillText('WINPLAY v5 LIVE SANDBOX  •  Test Controls, Cheats & HUD', w/2, 42*(devicePixelRatio||1));
               for (const o of orbs) {
                 const dx = (px-o.x)*w, dy = (py-o.y)*h;
                 if (Math.hypot(dx,dy) < 28*(devicePixelRatio||1)) { o.x=0.15+Math.random()*0.7; o.y=0.2+Math.random()*0.6; window.${d}gameParty._gold += 100; }

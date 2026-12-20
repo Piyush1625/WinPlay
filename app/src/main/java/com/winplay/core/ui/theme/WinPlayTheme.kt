@@ -18,85 +18,108 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * WinPlay v5.0 — True Pure AMOLED Theme System & Engine-Coded Hardware Palette.
+ *
+ * Complete pixel-off `#000000` OLED black canvas with razor-sharp `#1F1F28` hairline borders,
+ * `#333342` active focus rims, and hardware-coded accent tokens per engine family.
+ */
 object WinPlayColors {
-    val ObsidianVoid = Color(0xFF05060A)
-    val ObsidianBase = Color(0xFF0A0D14)
-    val ObsidianCard = Color(0xFF101522)
-    val ObsidianElevated = Color(0xFF171E30)
-    val ObsidianInteractive = Color(0xFF202940)
+    // ---- Step 3.1: True Pure AMOLED Surface, Border & Typography Tokens ----
+    val AmoledVoid = Color(0xFF000000)
+    val AmoledSurfaceLow = Color(0xFF070709)
+    val AmoledSurfaceMid = Color(0xFF0F0F13)
+    val AmoledSurfaceHigh = Color(0xFF18181F)
+    val AmoledHairline = Color(0xFF1F1F28)
+    val AmoledHairlineActive = Color(0xFF333342)
 
-    val GlassBorderSubtle = Color(0x1EFFFFFF)
-    val GlassBorderStrong = Color(0x38FFFFFF)
-    val SpecularTopRim = Color(0x42FFFFFF)
+    val SignalWhite = Color(0xFFFFFFFF)
+    val TextPrimary = Color(0xFFF4F4F6)
+    val TextSecondary = Color(0xFF8E8E9E)
+    val TextMuted = Color(0xFF525260)
 
-    val AccentWhite = Color(0xFFFFFFFF)
+    // ---- Step 3.2: Engine-Coded Hardware Accent Palette ----
+    val PrimarySky = Color(0xFF38BDF8)
     val AccentIndigo = Color(0xFF6366F1)
-    val AccentCyan = Color(0xFF22D3EE)
-    val AccentViolet = Color(0xFFA855F7)
-    val StatusGreen = Color(0xFF10B981)
-    val StatusGold = Color(0xFFF59E0B)
-    val StatusRed = Color(0xFFF43F5E)
+    val RenPyViolet = Color(0xFFA78BFA)
+    val RpgmCyan = Color(0xFF22D3EE)
+    val RgssAmber = Color(0xFFF59E0B)
+    val GodotCobalt = Color(0xFF60A5FA)
+    val WindowsCrimson = Color(0xFFFB7185)
+    val VerifiedEmerald = Color(0xFF10B981)
 
-    val TextPrimary = Color(0xFFF8FAFC)
-    val TextSecondary = Color(0xFF94A3B8)
-    val TextMuted = Color(0xFF64748B)
+    val AccentWhite = SignalWhite
+    val AccentCyan = RpgmCyan
+    val AccentViolet = RenPyViolet
+    val StatusGreen = VerifiedEmerald
+    val StatusGold = RgssAmber
+    val StatusRed = WindowsCrimson
 
-    val HeroPrimaryGradient = Brush.horizontalGradient(listOf(AccentIndigo, AccentCyan))
-    val GoldTrainerGradient = Brush.horizontalGradient(listOf(Color(0xFFD97706), Color(0xFFF59E0B)))
-    val EmeraldReadyGradient = Brush.horizontalGradient(listOf(Color(0xFF059669), Color(0xFF10B981)))
-    val DangerGradient = Brush.horizontalGradient(listOf(Color(0xFFBE123C), Color(0xFFF43F5E)))
-    val CardSurfaceGradient = Brush.verticalGradient(listOf(Color(0xFF161D2E), Color(0xFF0D111C)))
-    val SpecularBorderBrush = Brush.verticalGradient(listOf(SpecularTopRim, Color(0x0DFFFFFF)))
+    val HeroPrimaryGradient = Brush.horizontalGradient(listOf(PrimarySky, AccentIndigo))
+    val GoldTrainerGradient = Brush.horizontalGradient(listOf(Color(0xFFD97706), RgssAmber))
+    val EmeraldReadyGradient = Brush.horizontalGradient(listOf(Color(0xFF059669), VerifiedEmerald))
+    val DangerGradient = Brush.horizontalGradient(listOf(Color(0xFFE11D48), WindowsCrimson))
+    val CardSurfaceGradient = Brush.verticalGradient(listOf(AmoledSurfaceLow, AmoledVoid))
+    val SpecularBorderBrush = Brush.verticalGradient(listOf(AmoledHairlineActive, AmoledHairline))
 
-    val AmoledBlack = ObsidianVoid
-    val SurfaceLow = ObsidianCard
-    val SurfaceMid = ObsidianElevated
-    val SurfaceHigh = ObsidianInteractive
-    val HairlineBorder = GlassBorderSubtle
-    val HairlineStrong = GlassBorderStrong
-    val AccentBlue = AccentIndigo
-    val VoidCanvas = ObsidianVoid
-    val DeepGlass = ObsidianCard
-    val GlassCard = ObsidianCard
-    val GlassElevated = ObsidianElevated
-    val RimSubtle = GlassBorderSubtle
-    val PlasmaCyan = AccentCyan
-    val HyperViolet = AccentViolet
-    val NeonMint = StatusGreen
-    val CheatGold = StatusGold
+    // ---- Compatibility Aliases (Mapped strictly to Pure AMOLED tokens) ----
+    val AmoledBlack = AmoledVoid
+    val ObsidianVoid = AmoledVoid
+    val ObsidianBase = AmoledSurfaceLow
+    val ObsidianCard = AmoledSurfaceLow
+    val ObsidianElevated = AmoledSurfaceMid
+    val ObsidianInteractive = AmoledSurfaceHigh
+    val GlassBorderSubtle = AmoledHairline
+    val GlassBorderStrong = AmoledHairlineActive
+    val SpecularTopRim = AmoledHairlineActive
+    val SurfaceLow = AmoledSurfaceLow
+    val SurfaceMid = AmoledSurfaceMid
+    val SurfaceHigh = AmoledSurfaceHigh
+    val HairlineBorder = AmoledHairline
+    val HairlineStrong = AmoledHairlineActive
+    val AccentBlue = PrimarySky
+    val VoidCanvas = AmoledVoid
+    val DeepGlass = AmoledSurfaceLow
+    val GlassCard = AmoledSurfaceLow
+    val GlassElevated = AmoledSurfaceMid
+    val RimSubtle = AmoledHairline
+    val PlasmaCyan = RpgmCyan
+    val HyperViolet = RenPyViolet
+    val NeonMint = VerifiedEmerald
+    val CheatGold = RgssAmber
     val CheatAmber = Color(0xFFD97706)
-    val CrimsonRose = StatusRed
-    val ElectricBlue = AccentIndigo
-    val ObsidianBg = ObsidianVoid
-    val ObsidianSurface = ObsidianCard
-    val CyanAccent = AccentCyan
+    val CrimsonRose = WindowsCrimson
+    val ElectricBlue = PrimarySky
+    val ObsidianBg = AmoledVoid
+    val ObsidianSurface = AmoledSurfaceLow
+    val CyanAccent = RpgmCyan
     val IndigoAccent = AccentIndigo
-    val EmeraldAccent = StatusGreen
-    val RoseError = StatusRed
-    val AmberWarn = StatusGold
+    val EmeraldAccent = VerifiedEmerald
+    val RoseError = WindowsCrimson
+    val AmberWarn = RgssAmber
     val SlateText = TextSecondary
 }
 
-private val WinPlayObsidianScheme = darkColorScheme(
-    primary = WinPlayColors.AccentIndigo,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF1E224A),
-    onPrimaryContainer = Color(0xFFE0E7FF),
-    secondary = WinPlayColors.AccentCyan,
-    onSecondary = Color(0xFF042F2E),
-    secondaryContainer = Color(0xFF112C3A),
-    onSecondaryContainer = Color(0xFFCFFAFE),
-    tertiary = WinPlayColors.StatusGreen,
+private val WinPlayPureAmoledScheme = darkColorScheme(
+    primary = WinPlayColors.PrimarySky,
+    onPrimary = Color.Black,
+    primaryContainer = WinPlayColors.AmoledSurfaceMid,
+    onPrimaryContainer = WinPlayColors.SignalWhite,
+    secondary = WinPlayColors.AccentIndigo,
+    onSecondary = WinPlayColors.SignalWhite,
+    secondaryContainer = WinPlayColors.AmoledSurfaceMid,
+    onSecondaryContainer = WinPlayColors.TextPrimary,
+    tertiary = WinPlayColors.VerifiedEmerald,
     onTertiary = Color.Black,
-    background = WinPlayColors.ObsidianVoid,
+    background = WinPlayColors.AmoledVoid,
     onBackground = WinPlayColors.TextPrimary,
-    surface = WinPlayColors.ObsidianCard,
+    surface = WinPlayColors.AmoledSurfaceLow,
     onSurface = WinPlayColors.TextPrimary,
-    surfaceVariant = WinPlayColors.ObsidianElevated,
+    surfaceVariant = WinPlayColors.AmoledSurfaceMid,
     onSurfaceVariant = WinPlayColors.TextSecondary,
-    outline = WinPlayColors.GlassBorderSubtle,
-    error = WinPlayColors.StatusRed,
-    onError = Color.White
+    outline = WinPlayColors.AmoledHairline,
+    error = WinPlayColors.WindowsCrimson,
+    onError = Color.Black
 )
 
 private val WinPlayLightScheme = lightColorScheme(
@@ -118,11 +141,11 @@ private val WinPlayLightScheme = lightColorScheme(
 )
 
 private val WinPlayTypography = Typography(
-    headlineLarge = TextStyle(fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
-    headlineMedium = TextStyle(fontSize = 19.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
-    titleLarge = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp),
-    titleMedium = TextStyle(fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold),
-    titleSmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.Medium),
+    headlineLarge = TextStyle(fontSize = 23.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp),
+    headlineMedium = TextStyle(fontSize = 18.5.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
+    titleLarge = TextStyle(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.1).sp),
+    titleMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = TextStyle(fontSize = 12.5.sp, fontWeight = FontWeight.Medium),
     bodyMedium = TextStyle(fontSize = 12.5.sp, lineHeight = 18.sp),
     bodySmall = TextStyle(fontSize = 11.5.sp, lineHeight = 16.sp),
     labelMedium = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.3.sp),
@@ -140,7 +163,7 @@ fun WinPlayTheme(
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
-        darkTheme -> WinPlayObsidianScheme
+        darkTheme -> WinPlayPureAmoledScheme
         else -> WinPlayLightScheme
     }
     MaterialTheme(

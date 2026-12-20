@@ -18,6 +18,7 @@ import com.winplay.core.runtime.RpaVirtualReader
 import com.winplay.core.saves.RpgSaveEditor
 import com.winplay.core.saves.SaveBackupManager
 import com.winplay.core.scanner.EngineType
+import com.winplay.core.scanner.ExecutionTrack
 import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayPerformanceProfile
@@ -441,5 +442,32 @@ class RuntimeAndFeaturesTest {
 
         val vnLayout = WinPlayTouchLayout.visualNovelMinimal()
         assertTrue(vnLayout.controls.none { it.isDpad })
+    }
+
+    @Test
+    fun dualTrackEngineMetadataAndSerialCodesMatchV5Blueprint() {
+        assertEquals(11, EngineType.entries.size)
+        EngineType.entries.forEach { engine ->
+            assertTrue("Serial code must not be blank for ${engine.name}", engine.serialCode.isNotBlank())
+            assertTrue("Short badge must not be blank for ${engine.name}", engine.shortBadge.isNotBlank())
+        }
+        assertEquals(ExecutionTrack.TRACK_A_WEB, EngineType.RPG_MAKER_MZ.track)
+        assertEquals(ExecutionTrack.TRACK_A_WEB, EngineType.RPG_MAKER_MV.track)
+        assertEquals(ExecutionTrack.TRACK_A_WEB, EngineType.HTML5_WEB.track)
+        assertEquals(ExecutionTrack.TRACK_A_WEB, EngineType.FLASH_SWF.track)
+
+        assertEquals(ExecutionTrack.TRACK_B_NATIVE, EngineType.RENPY_8.track)
+        assertEquals(ExecutionTrack.TRACK_B_NATIVE, EngineType.RENPY_7.track)
+        assertEquals(ExecutionTrack.TRACK_B_NATIVE, EngineType.RPG_MAKER_RGSS.track)
+        assertEquals(ExecutionTrack.TRACK_B_NATIVE, EngineType.RPG_MAKER_2K3.track)
+        assertEquals(ExecutionTrack.TRACK_B_NATIVE, EngineType.GODOT_4.track)
+        assertEquals(ExecutionTrack.TRACK_B_NATIVE, EngineType.GODOT_3.track)
+
+        assertEquals(ExecutionTrack.WINDOWS_CONTAINER, EngineType.WINDOWS_EXE.track)
+        assertEquals("RPY8", EngineType.RENPY_8.serialCode)
+        assertEquals("RMMZ", EngineType.RPG_MAKER_MZ.serialCode)
+        assertEquals("RGSS", EngineType.RPG_MAKER_RGSS.serialCode)
+        assertEquals("GDT4", EngineType.GODOT_4.serialCode)
+        assertEquals("WIN", EngineType.WINDOWS_EXE.serialCode)
     }
 }

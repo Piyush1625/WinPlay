@@ -183,7 +183,7 @@ class GameRunnerActivity : ComponentActivity() {
     private val stallWarningState = mutableStateOf<String?>(null)
     private val engineReadyState = mutableStateOf(false)
     private val bootProgressState = mutableFloatStateOf(0.06f)
-    private val bootStatusState = mutableStateOf("Initializing WinPlay v4 engine...")
+    private val bootStatusState = mutableStateOf("Initializing WinPlay v5 engine...")
     private val bootModeTagState = mutableStateOf("")
     private val activeModCountState = mutableIntStateOf(0)
     private val webViewReloadNonce = mutableIntStateOf(0)
@@ -473,7 +473,7 @@ class GameRunnerActivity : ComponentActivity() {
             id = SANDBOX_GAME_ID,
             title = "WinPlay Live Engine Sandbox",
             engineTypeId = EngineType.HTML5_WEB.id,
-            engineVersion = "Core v4.0",
+            engineVersion = "Core v5.0",
             rootPath = sandboxDir.absolutePath,
             treeUri = "",
             entryRelativePath = "index.html",
@@ -667,6 +667,32 @@ class GameRunnerActivity : ComponentActivity() {
                 return
             }
             renpyPack = packRes.getOrThrow()
+            // Step 1 Guard: Verify game.zip exists and is non-empty before starting server (prevents HTTP 404).
+            if (!renpyPack.zipFile.isFile || renpyPack.zipFile.length() < 256L) {
+                bootStatusState.value = "Verifying & rebuilding Ren'Py pack..."
+                val retryRes = withContext(Dispatchers.IO) {
+                    RenPyWebPackBuilder.buildOrReuseInstantPack(
+                        gameId = game.id,
+                        gameRoot = gameRoot,
+                        modDirs = modDirs,
+                        cacheRoot = packsRoot,
+                        progressiveStreaming = perf.renpyProgressiveStreaming,
+                        forceRebuild = true,
+                        bundleGameRenPyDir = perf.bundleGameRenPyRuntime || !runtimeHasOwnRenPyDir,
+                        context = this@GameRunnerActivity,
+                        treeUriString = game.treeUri
+                    )
+                }
+                if (retryRes.isFailure) {
+                    loadErrorState.value = retryRes.exceptionOrNull()?.message ?: "Ren'Py game.zip could not be verified on disk."
+                    return
+                }
+                renpyPack = retryRes.getOrThrow()
+                if (!renpyPack.zipFile.isFile || renpyPack.zipFile.length() < 256L) {
+                    loadErrorState.value = "Ren'Py game.zip is missing or empty after rebuild. Check free storage or switch to Track B Native Plugin."
+                    return
+                }
+            }
             bootModeTagState.value = if (renpyPack.progressiveMode) {
                 "PROGRESSIVE STREAM • ${formatByteSize(renpyPack.packSizeBytes)} core (${renpyPack.remoteAssetCount} streamed)"
             } else {
