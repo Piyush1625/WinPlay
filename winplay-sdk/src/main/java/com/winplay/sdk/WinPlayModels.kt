@@ -155,15 +155,22 @@ data class WinPlayGamepadProfile(
 }
 
 /**
- * Per-Game Performance & Compatibility Overrides (Phase 5).
+ * Per-Game Performance, Streaming, Graphics & Self-Healing Overrides (WinPlay v3.0).
  */
 @Serializable
 data class WinPlayPerformanceProfile(
     val orientationMode: String = "LANDSCAPE", // LANDSCAPE, PORTRAIT, AUTO
     val rendererBackend: String = "WEBGL_AUTO", // WEBGL_AUTO, CANVAS_2D, SOFTWARE
-    val targetFpsCap: Int = 60,                 // 0 = uncapped, 30, 60, 120
+    val targetFpsCap: Int = 60,                 // 0 = uncapped, 30 = battery saver, 60 = paced, 120
     val audioLatencyMode: String = "BALANCED",  // LOW, BALANCED, COMPAT
     val showFpsHud: Boolean = true,
+    val showExtendedTelemetry: Boolean = false, // FPS + RAM MB + Temp °C pill
+    val resolutionScale: Float = 1.0f,          // 0.5f..1.0f GPU render resolution multiplier
+    val batterySaverMode: Boolean = false,      // 30 FPS cap + AMOLED night dim overlay
+    val renpyProgressiveStreaming: Boolean = true, // Stream large media/RPA on-demand for ~2s instant boot
+    val enableWasmDiskCache: Boolean = true,    // Cache immutable WASM runtime binaries
+    val videoFallbackShim: Boolean = true,      // Graceful skip/fallback for unsupported PC video codecs
+    val selfHealEnabled: Boolean = true,        // Autonomous error/OOM/404/120Hz self-healing
     val enableCoopCoep: Boolean = true,
     val enableCaseInsensitiveVfs: Boolean = true,
     val enableNwJsPolyfill: Boolean = true,
@@ -171,7 +178,7 @@ data class WinPlayPerformanceProfile(
 )
 
 /**
- * Per-Game Universal Cheat Engine & Trainer Settings.
+ * Per-Game Universal Cheat Engine, Memory Scanner & Stealth Trainer Settings (WinPlay v3.0).
  * Enforced live inside WinPlay's built-in Web / RPG Maker / Ren'Py runtimes
  * and forwarded to compatible external Engine Plugin APKs.
  */
@@ -182,16 +189,28 @@ data class WinPlayCheatProfile(
     val moneyAmount: Long = 999_999L,
     val unlimitedLife: Boolean = false,
     val unlimitedGold: Boolean = false,
+    val infiniteMpTp: Boolean = false,
+    val xpMultiplier: Float = 1.0f,             // 1f, 2f, 5f, 10f
+    val freeShopping: Boolean = false,          // Zero-cost shops / prevent currency decrease
+    val alwaysCritMaxStats: Boolean = false,    // 100% Crit & boosted ATK/DEF/AGI
     val oneHitKill: Boolean = false,
     val noEncounters: Boolean = false,
     val walkThroughWalls: Boolean = false,
+    val instantEscapeBattle: Boolean = false,   // 100% escape / instant battle exit
     val speedMultiplier: Float = 1.0f,
     val renpyDevConsole: Boolean = false,
     val renpyForceSkip: Boolean = false,
+    val renpyUnlockGallery: Boolean = false,    // Unlock CG gallery & persistent flags
+    val renpyForceRollback: Boolean = false,    // Force-enable dialogue rollback everywhere
+    val autoBackupBeforeInject: Boolean = true, // Snapshot saves before destructive cheats
+    /** Freeze-locked variables (variableName -> locked numeric/string value). */
+    val pinnedFreezeVars: Map<String, String> = emptyMap(),
     /** Stealth in-game corner trigger opacity (0.05..0.85) — kept nearly invisible by default. */
     val stealthCornerOpacity: Float = 0.16f,
-    /** Corner placement: TOP_RIGHT, TOP_LEFT, BOTTOM_RIGHT, BOTTOM_LEFT. */
-    val stealthCornerPosition: String = "TOP_RIGHT"
+    /** Corner placement: TOP_RIGHT, BOTTOM_RIGHT, BOTTOM_LEFT (never overlaps Top-Left Menu!). */
+    val stealthCornerPosition: String = "TOP_RIGHT",
+    /** Optional 3-finger tap anywhere in-game to open Cheats with 0% visible HUD button! */
+    val stealthThreeFingerGesture: Boolean = true
 )
 
 /**

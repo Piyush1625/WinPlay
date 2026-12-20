@@ -1,5 +1,7 @@
 package com.winplay.core.runtime
 
+import com.winplay.core.audit.AssetTrafficEntry
+import com.winplay.core.audit.WinPlaySelfHealer
 import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayPerformanceProfile
 import io.ktor.http.ContentType
@@ -23,16 +25,20 @@ import io.ktor.utils.io.writeFully
 import java.io.File
 import java.io.RandomAccessFile
 import java.net.ServerSocket
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 /**
- * Embedded Ktor 3.0 CIO Local HTTP Game Server for WinPlay.
+ * Embedded Ktor 3.0 CIO Local HTTP Game Server for WinPlay (v3.0).
  *
- * CRITICAL HTTP/1.1 FIX:
- * Always serves large files (`renpy.data`, `renpy.wasm`, `game.zip`, media) via [LocalFileContent]
- * or `OutgoingContent.WriteChannelContent` with explicit `contentLength` — NEVER manually setting
- * `Content-Length` alongside `respondOutputStream` (which emits `Transfer-Encoding: chunked` too
- * and triggers Chromium WebView `TypeError: network error` / `ERR_INVALID_CHUNKED_ENCODING`!).
+ * Key Architecture Guarantees:
+ * 1. Exact `Content-Length` via [LocalFileContent] & `OutgoingContent.WriteChannelContent`
+ *    (ZERO chunked-encoding header conflicts -> prevents WebView `TypeError: network error`).
+ * 2. Zero-Copy Ren'Py `.rpa` Progressive Streaming: serves `/game/{path...}` directly from
+ *    Mods -> Loose `game/` disk -> [RpaVirtualReader] byte-slice straight out of `.rpa`!
+ * 3. Deterministic per-game loopback port (`46000..54999`) so IDBFS / localStorage saves persist.
+ * 4. Selective WASM disk caching (`Cache-Control: public, max-age=604800` for immutable `.wasm`/`.data`).
+ * 5. Live Network Waterfall telemetry callback ([onAssetTraffic]) & Self-Healing extension swap!
  */
 class LocalGameServer(
     private val vfs: ModOverlayVfs,
@@ -43,7 +49,10 @@ class LocalGameServer(
     private val injectNodeNwPolyfill: Boolean = false,
     private val runtimePackDir: File? = null,
     private val renpyGameZip: File? = null,
-    private val preferredPort: Int = 0
+    private val renpyGameDir: File? = null,
+    private val rpaReader: RpaVirtualReader? = null,
+    private val preferredPort: Int = 0,
+    private val onAssetTraffic: (AssetTrafficEntry) -> Unit = {}
 ) {
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
     private var boundPort: Int = 0
@@ -72,7 +81,6 @@ class LocalGameServer(
         } else {
             ServerSocket(0).use { it.localPort }
         }
-        // Never inject Node.js `process`/`require` into Emscripten WASM runtimes (Ren'Py, Ruffle, WebGL)
         val shouldInjectNode = injectNodeNwPolyfill && !isRenPyWasmMode && !isFlashSwf
         val effectiveCoep = isRenPyWasmMode || hasOfflineRuffle || perfProfile.enableCoopCoep
         val shimJs = NodeJsPolyfillBridge.buildInjectedShimJs(
@@ -90,7 +98,6 @@ class LocalGameServer(
                     call.respondText(shimJs, ContentType.Application.JavaScript)
                 }
 
-                // Neutralize Ren'Py PWA Service Worker on local loopback so it never hijacks fetch streams or bloats CacheStorage
                 get("/service-worker.js") {
                     if (isRenPyWasmMode) {
                         applySecurityHeaders(call, enableCoep = true)
@@ -109,7 +116,7 @@ class LocalGameServer(
                         call.respond(HttpStatusCode.NotFound)
                     } else {
                         applySecurityHeaders(call)
-                        serveStaticFile(call, targetFile)
+                        serveStaticFile(call, targetFile, sourceTag = "DISK")
                     }
                 }
 
@@ -124,18 +131,21 @@ class LocalGameServer(
                 }
 
                 get("/__winplay/runtime/{path...}") {
+                    val t0 = System.currentTimeMillis()
                     val dir = runtimePackDir
-                    val rel = call.parameters.getAll("path").orEmpty().joinToString("/")
+                    val rel = decodeSegments(call.parameters.getAll("path").orEmpty())
                     val target = dir?.let { resolveSafeFile(it, rel) }
                     if (target == null || !target.isFile) {
+                        recordTraffic("/__winplay/runtime/$rel", 404, "MISS", 0L, t0)
                         call.respond(HttpStatusCode.NotFound, "Runtime asset not found: $rel")
                         return@get
                     }
                     applySecurityHeaders(call, enableCoep = hasOfflineRuffle)
-                    serveStaticFile(call, target)
+                    serveStaticFile(call, target, sourceTag = "RUNTIME", immutableRuntime = isImmutableRuntimeAsset(target.name))
+                    recordTraffic("/__winplay/runtime/$rel", 200, "RUNTIME", target.length(), t0)
                 }
 
-                // Stream Ren'Py game.zip with exact Content-Length via LocalFileContent (ZERO chunked conflict!)
+                // Stream compact Ren'Py game.zip with exact Content-Length via LocalFileContent
                 head("/game.zip") {
                     val zip = renpyGameZip
                     if (zip == null || !zip.isFile) {
@@ -149,14 +159,77 @@ class LocalGameServer(
                 }
 
                 get("/game.zip") {
+                    val t0 = System.currentTimeMillis()
                     val zip = renpyGameZip
                     if (zip == null || !zip.isFile) {
+                        recordTraffic("/game.zip", 404, "MISS", 0L, t0)
                         call.respond(HttpStatusCode.NotFound, "Ren'Py game.zip not mounted")
                         return@get
                     }
                     applySecurityHeaders(call, enableCoep = true)
                     call.response.header(HttpHeaders.CacheControl, "no-store")
                     call.respond(LocalFileContent(zip, ContentType.Application.Zip))
+                    recordTraffic("/game.zip", 200, "PACK", zip.length(), t0)
+                }
+
+                // Progressive On-Demand Streaming Endpoint for Ren'Py Web (`webloader.py` -> `GET /game/<relpath>`)
+                // Priority: 1) Active Mod Layer -> 2) Loose Disk File -> 3) Zero-Copy .rpa Virtual Byte Slice!
+                get("/game/{path...}") {
+                    val t0 = System.currentTimeMillis()
+                    val relPath = decodeSegments(call.parameters.getAll("path").orEmpty())
+                    val clean = ModOverlayVfs.normalizeRelativePath(relPath)
+                    if (clean.isNullOrBlank()) {
+                        call.respond(HttpStatusCode.BadRequest)
+                        return@get
+                    }
+                    if (isRenPyWasmMode) {
+                        applySecurityHeaders(call, enableCoep = true)
+                        // 1. Check Mod Overlay / Base VFS (`game/<clean>` or `<clean>`)
+                        val modHit = vfs.resolveDetailed("game/$clean", allowExtensionHeal = perfProfile.selfHealEnabled)
+                            ?: vfs.resolveDetailed(clean, allowExtensionHeal = perfProfile.selfHealEnabled)
+                        if (modHit != null && modHit.source == "MOD") {
+                            serveStaticFile(call, modHit.file, sourceTag = "MOD")
+                            recordTraffic("/game/$clean", 200, "MOD", modHit.file.length(), t0)
+                            return@get
+                        }
+                        // 2. Check loose file inside renpyGameDir
+                        val loose = renpyGameDir?.let { resolveSafeFile(it, clean) }
+                        if (loose != null && loose.isFile) {
+                            serveStaticFile(call, loose, sourceTag = "DISK")
+                            recordTraffic("/game/$clean", 200, "DISK", loose.length(), t0)
+                            return@get
+                        }
+                        // 3. Zero-Copy Byte Slice directly out of .rpa archive!
+                        val rpaEntry = rpaReader?.resolve(clean)
+                        if (rpaEntry != null) {
+                            serveRpaEntrySlice(call, rpaEntry)
+                            recordTraffic("/game/$clean", 200, "RPA", rpaEntry.totalLength, t0)
+                            return@get
+                        }
+                        // 4. Fallback to VFS disk / healed extension hit
+                        if (modHit != null) {
+                            modHit.healedNote?.let { note ->
+                                WinPlaySelfHealer.recordHeal("Asset Auto-Heal", "Missing /game/$clean", note)
+                            }
+                            serveStaticFile(call, modHit.file, sourceTag = modHit.source)
+                            recordTraffic("/game/$clean", 200, modHit.source, modHit.file.length(), t0)
+                            return@get
+                        }
+                        recordTraffic("/game/$clean", 404, "MISS", 0L, t0)
+                        call.respond(HttpStatusCode.NotFound, "Ren'Py asset not found: $clean")
+                        return@get
+                    }
+
+                    // Non-Ren'Py game that happens to have a `game/` folder
+                    val vfsHit = vfs.resolveDetailed("game/$clean", allowExtensionHeal = perfProfile.selfHealEnabled)
+                    if (vfsHit == null) {
+                        recordTraffic("/game/$clean", 404, "MISS", 0L, t0)
+                        call.respond(HttpStatusCode.NotFound)
+                    } else {
+                        applySecurityHeaders(call)
+                        serveStaticFile(call, vfsHit.file, sourceTag = vfsHit.source)
+                        recordTraffic("/game/$clean", 200, vfsHit.source, vfsHit.file.length(), t0)
+                    }
                 }
 
                 get("/") {
@@ -173,8 +246,8 @@ class LocalGameServer(
                 }
 
                 get("/{path...}") {
-                    val segments = call.parameters.getAll("path").orEmpty()
-                    val relPath = segments.joinToString("/")
+                    val t0 = System.currentTimeMillis()
+                    val relPath = decodeSegments(call.parameters.getAll("path").orEmpty())
 
                     if (isRenPyWasmMode) {
                         val runtimeFile = resolveSafeFile(runtimePackDir!!, relPath)
@@ -183,26 +256,37 @@ class LocalGameServer(
                             if (runtimeFile.extension.equals("html", true)) {
                                 serveHtmlWithShim(call, runtimeFile, enableCoep = true, isRenPyEntry = true)
                             } else {
-                                serveStaticFile(call, runtimeFile)
+                                serveStaticFile(
+                                    call,
+                                    runtimeFile,
+                                    sourceTag = "RUNTIME",
+                                    immutableRuntime = isImmutableRuntimeAsset(runtimeFile.name)
+                                )
                             }
+                            recordTraffic("/$relPath", 200, "RUNTIME", runtimeFile.length(), t0)
                             return@get
                         }
                     }
 
-                    val targetFile = vfs.resolve(relPath)
-                    if (targetFile == null || !targetFile.isFile) {
+                    val resolved = vfs.resolveDetailed(relPath, allowExtensionHeal = perfProfile.selfHealEnabled)
+                    if (resolved == null || !resolved.file.isFile) {
+                        recordTraffic("/$relPath", 404, "MISS", 0L, t0)
                         call.respond(HttpStatusCode.NotFound, "Not found: $relPath")
                         return@get
                     }
+                    resolved.healedNote?.let { note ->
+                        WinPlaySelfHealer.recordHeal("Asset Auto-Heal", "Missing /$relPath", note)
+                    }
 
                     applySecurityHeaders(call)
-
-                    if (relPath.lowercase() == normalizedEntry || targetFile.extension.equals("html", true)) {
-                        serveHtmlWithShim(call, targetFile)
+                    if (relPath.lowercase() == normalizedEntry || resolved.file.extension.equals("html", true)) {
+                        serveHtmlWithShim(call, resolved.file)
+                        recordTraffic("/$relPath", 200, resolved.source, resolved.file.length(), t0)
                         return@get
                     }
 
-                    serveStaticFile(call, targetFile)
+                    serveStaticFile(call, resolved.file, sourceTag = resolved.source)
+                    recordTraffic("/$relPath", 200, resolved.source, resolved.file.length(), t0)
                 }
             }
         }
@@ -216,16 +300,84 @@ class LocalGameServer(
         server = null
     }
 
+    private fun decodeSegments(segments: List<String>): String =
+        segments.joinToString("/") { seg ->
+            runCatching { URLDecoder.decode(seg, "UTF-8") }.getOrDefault(seg)
+        }
+
+    private fun isImmutableRuntimeAsset(fileName: String): Boolean {
+        val l = fileName.lowercase()
+        return perfProfile.enableWasmDiskCache && (l.endsWith(".wasm") || l.endsWith(".data") || l == "renpy.js" || l == "ruffle.js")
+    }
+
+    private fun recordTraffic(path: String, code: Int, source: String, bytes: Long, startMs: Long) {
+        onAssetTraffic(
+            AssetTrafficEntry(
+                path = path,
+                statusCode = code,
+                source = source,
+                bytes = bytes,
+                latencyMs = (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+            )
+        )
+    }
+
+    /**
+     * Zero-Copy Byte-Slice HTTP Stream directly out of a Ren'Py `.rpa` archive!
+     */
+    private suspend fun serveRpaEntrySlice(
+        call: io.ktor.server.application.ApplicationCall,
+        entry: RpaEntry
+    ) {
+        val (contentType, contentEncoding) = detectMimeAndEncoding(entry.relativePath)
+        if (contentEncoding != null) {
+            call.response.header(HttpHeaders.ContentEncoding, contentEncoding)
+        }
+        call.response.header(HttpHeaders.CacheControl, "public, max-age=3600")
+        val content = object : OutgoingContent.WriteChannelContent() {
+            override val contentType: ContentType = contentType
+            override val status: HttpStatusCode = HttpStatusCode.OK
+            override val contentLength: Long = entry.totalLength
+
+            override suspend fun writeTo(channel: ByteWriteChannel) {
+                if (entry.prefix.isNotEmpty()) {
+                    channel.writeFully(entry.prefix, 0, entry.prefix.size)
+                }
+                if (entry.length > 0L) {
+                    RandomAccessFile(entry.archiveFile, "r").use { raf ->
+                        raf.seek(entry.offset)
+                        val buf = ByteArray(64 * 1024)
+                        var remaining = entry.length
+                        while (remaining > 0L) {
+                            val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                            val n = raf.read(buf, 0, toRead)
+                            if (n <= 0) break
+                            channel.writeFully(buf, 0, n)
+                            remaining -= n
+                        }
+                    }
+                }
+            }
+        }
+        call.respond(content)
+    }
+
     private suspend fun serveStaticFile(
         call: io.ktor.server.application.ApplicationCall,
-        targetFile: File
+        targetFile: File,
+        sourceTag: String = "DISK",
+        immutableRuntime: Boolean = false
     ) {
         val (contentType, contentEncoding) = detectMimeAndEncoding(targetFile.name)
         if (contentEncoding != null) {
             call.response.header(HttpHeaders.ContentEncoding, contentEncoding)
         }
         call.response.header(HttpHeaders.AcceptRanges, "bytes")
-        call.response.header(HttpHeaders.CacheControl, "no-store")
+        call.response.header(
+            HttpHeaders.CacheControl,
+            if (immutableRuntime) "public, max-age=604800, immutable" else "no-store"
+        )
+        call.response.header("X-WinPlay-Source", sourceTag)
 
         val rangeHeader = call.request.headers[HttpHeaders.Range]
         if (rangeHeader != null && rangeHeader.startsWith("bytes=") && contentEncoding == null) {
@@ -233,7 +385,6 @@ class LocalGameServer(
         } else if (targetFile.length() <= 256 * 1024L) {
             call.respondBytes(targetFile.readBytes(), contentType, HttpStatusCode.OK)
         } else {
-            // LocalFileContent natively provides exact Content-Length with zero chunked-encoding header conflict!
             call.respond(LocalFileContent(targetFile, contentType))
         }
     }
@@ -269,7 +420,6 @@ class LocalGameServer(
         call.response.header(HttpHeaders.CacheControl, "no-store")
         var rawHtml = htmlFile.readText(Charsets.UTF_8)
         if (isRenPyEntry) {
-            // Prevent Ren'Py PWA ServiceWorker registration on local loopback so fetch() streams directly from Ktor
             rawHtml = rawHtml.replace(
                 Regex("""navigator\.serviceWorker\.register\([^)]*\)\s*;?"""),
                 "/* WinPlay loopback: ServiceWorker disabled */"
@@ -280,7 +430,7 @@ class LocalGameServer(
             """
             <style id="winplay-amoled-override">
               html, body, #canvas { background: #000000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; }
-              #ContextContainer, #presplash, #statusDiv { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
+              #ContextContainer, #ContextButton, #ContextMenu, #presplash, #statusDiv { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; width: 0 !important; height: 0 !important; }
             </style>
             """.trimIndent()
         } else ""
@@ -326,7 +476,6 @@ class LocalGameServer(
         val length = end - start + 1
         call.response.header(HttpHeaders.ContentRange, "bytes $start-$end/$total")
 
-        // Use OutgoingContent.WriteChannelContent with explicit contentLength so Ktor never mixes chunked + Content-Length!
         val rangeContent = object : OutgoingContent.WriteChannelContent() {
             override val contentType: ContentType = contentType
             override val status: HttpStatusCode = HttpStatusCode.PartialContent
@@ -377,6 +526,8 @@ class LocalGameServer(
               </div>
               <script src="$ruffleScriptSrc"></script>
               <script>
+                window.RufflePlayer = window.RufflePlayer || {};
+                window.RufflePlayer.config = { autoplay: 'on', unmuteOverlay: 'hidden', letterbox: 'on' };
                 window.addEventListener('DOMContentLoaded', () => {
                   if (!window.RufflePlayer) {
                     document.getElementById('fallback').style.display = 'block';
@@ -399,11 +550,6 @@ class LocalGameServer(
     }
 
     companion object {
-        /**
-         * Stable per-game loopback port in safe range 46000..54999 (avoids reserved ports).
-         * Keeps the WebView origin identical across launches so Ren'Py IDBFS saves,
-         * RPG Maker localStorage, and WebGL IndexedDB persist permanently per game!
-         */
         fun deterministicPortForGame(gameId: String): Int =
             46000 + ((gameId.hashCode() and 0x7FFFFFFF) % 9000)
 
@@ -433,11 +579,13 @@ class LocalGameServer(
                 stripped.endsWith(".gif") -> ContentType.Image.GIF
                 stripped.endsWith(".svg") -> ContentType.Image.SVG
                 stripped.endsWith(".ogg") || stripped.endsWith(".oga") -> ContentType.parse("audio/ogg")
+                stripped.endsWith(".opus") -> ContentType.parse("audio/opus")
                 stripped.endsWith(".m4a") -> ContentType.parse("audio/mp4")
                 stripped.endsWith(".mp3") -> ContentType.Audio.MPEG
                 stripped.endsWith(".wav") -> ContentType.parse("audio/wav")
                 stripped.endsWith(".mp4") -> ContentType.Video.MP4
                 stripped.endsWith(".webm") -> ContentType.parse("video/webm")
+                stripped.endsWith(".ogv") -> ContentType.parse("video/ogg")
                 stripped.endsWith(".woff2") -> ContentType.parse("font/woff2")
                 stripped.endsWith(".woff") -> ContentType.parse("font/woff")
                 stripped.endsWith(".ttf") -> ContentType.parse("font/ttf")

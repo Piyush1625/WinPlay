@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -22,12 +23,6 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -48,11 +43,13 @@ import com.winplay.core.runtime.ConnectedGamepadMonitor
 import com.winplay.core.runtime.GameRunnerActivity
 import com.winplay.core.scanner.EngineType
 import com.winplay.core.scanner.ExecutionBackend
+import com.winplay.core.scanner.SafPathResolver
 import com.winplay.core.ui.WinPlayViewModel
 import com.winplay.core.ui.components.BugAuditDialog
 import com.winplay.core.ui.components.DockDestination
 import com.winplay.core.ui.components.WinPlayAtmosphericCanvas
 import com.winplay.core.ui.components.WinPlayFloatingDock
+import com.winplay.core.ui.components.WinPlayIcons
 import com.winplay.core.ui.components.WinPlayTopToast
 import com.winplay.core.ui.screens.CheatEngineScreen
 import com.winplay.core.ui.screens.GameDetailScreen
@@ -70,15 +67,18 @@ class MainActivity : ComponentActivity() {
     private val viewModel: WinPlayViewModel by viewModels()
     private lateinit var gamepadMonitor: ConnectedGamepadMonitor
 
-    private enum class FolderPickMode { SINGLE_GAME, PARENT_LIBRARY, ADD_MOD }
+    private enum class FolderPickMode { SINGLE_GAME, PARENT_LIBRARY, ADD_MOD, CLOUD_SYNC, RTP_VAULT }
     private var pendingFolderMode = FolderPickMode.SINGLE_GAME
     private var pendingModGameId: String? = null
     private var pendingCoverGameId: String? = null
     private var pendingSaveImportGame: GameEntity? = null
     private var pendingExportSnapshot: SaveSnapshotEntity? = null
+    private var pendingDiagnosticGame: GameEntity? = null
     private var activePluginSessionGame: Pair<String, String>? = null
 
     private val hasAllFilesAccessState = mutableStateOf(false)
+    private val gamepadTabDeltaState = mutableIntStateOf(0)
+    private val gamepadTabDeltaDirection = mutableIntStateOf(0)
 
     private val folderPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -94,6 +94,12 @@ class MainActivity : ComponentActivity() {
             FolderPickMode.ADD_MOD -> {
                 val gameId = pendingModGameId ?: return@registerForActivityResult
                 viewModel.addModFolder(gameId, uri)
+            }
+            FolderPickMode.CLOUD_SYNC -> viewModel.setCloudSyncFolderUri(uri.toString())
+            FolderPickMode.RTP_VAULT -> {
+                val resolved = SafPathResolver.resolveTreeUriToPath(uri)
+                if (resolved != null) viewModel.setRtpBaseDirPath(resolved)
+                else viewModel.showStatus("Could not resolve RTP folder path")
             }
         }
     }
@@ -120,6 +126,13 @@ class MainActivity : ComponentActivity() {
         if (uri != null) viewModel.exportSaveSnapshot(snap, uri)
     }
 
+    private val diagnosticBundleCreatorLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) viewModel.exportDiagnosticBundle(uri, pendingDiagnosticGame)
+        pendingDiagnosticGame = null
+    }
+
     private val pluginSessionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -144,6 +157,8 @@ class MainActivity : ComponentActivity() {
                     viewModel = viewModel,
                     gamepadMonitor = gamepadMonitor,
                     hasAllFilesAccess = hasAllFilesAccessState.value,
+                    gamepadTabTick = gamepadTabDeltaState.intValue,
+                    gamepadTabDir = gamepadTabDeltaDirection.intValue,
                     onRequestAllFilesAccess = { requestAllFilesAccess() },
                     onPickSingleGameFolder = {
                         pendingFolderMode = FolderPickMode.SINGLE_GAME
@@ -151,6 +166,14 @@ class MainActivity : ComponentActivity() {
                     },
                     onPickLibraryParentFolder = {
                         pendingFolderMode = FolderPickMode.PARENT_LIBRARY
+                        folderPickerLauncher.launch(null)
+                    },
+                    onPickCloudSyncFolder = {
+                        pendingFolderMode = FolderPickMode.CLOUD_SYNC
+                        folderPickerLauncher.launch(null)
+                    },
+                    onPickRtpFolder = {
+                        pendingFolderMode = FolderPickMode.RTP_VAULT
                         folderPickerLauncher.launch(null)
                     },
                     onPickZipArchive = {
@@ -173,6 +196,10 @@ class MainActivity : ComponentActivity() {
                         pendingExportSnapshot = snapshot
                         saveExportCreatorLauncher.launch("winplay_save_${System.currentTimeMillis()}.zip")
                     },
+                    onPickExportDiagnostics = { game ->
+                        pendingDiagnosticGame = game
+                        diagnosticBundleCreatorLauncher.launch("winplay_diagnostics_${System.currentTimeMillis()}.zip")
+                    },
                     onLaunchGame = { game, openEditor, openCheats ->
                         launchGame(game, openEditor, openCheats)
                     },
@@ -186,6 +213,25 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    /** Full Gamepad L1 / R1 Tab Switching across the Console UI (Feature #50). */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && viewModel.settings.value.gamepadUiNavigation) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_BUTTON_L1 -> {
+                    gamepadTabDeltaDirection.intValue = -1
+                    gamepadTabDeltaState.intValue += 1
+                    return true
+                }
+                KeyEvent.KEYCODE_BUTTON_R1 -> {
+                    gamepadTabDeltaDirection.intValue = 1
+                    gamepadTabDeltaState.intValue += 1
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onResume() {
@@ -223,7 +269,7 @@ class MainActivity : ComponentActivity() {
             if (installed != null) {
                 launchPluginOrCompanion(game, installed)
             } else {
-                viewModel.showStatus("Open Hub to install ${engine.displayName} directly in-app.")
+                viewModel.showStatus("Open Engines to install ${engine.displayName} directly in-app.")
             }
             return
         }
@@ -277,14 +323,19 @@ private fun AmoledConsoleRootShell(
     viewModel: WinPlayViewModel,
     gamepadMonitor: ConnectedGamepadMonitor,
     hasAllFilesAccess: Boolean,
+    gamepadTabTick: Int,
+    gamepadTabDir: Int,
     onRequestAllFilesAccess: () -> Unit,
     onPickSingleGameFolder: () -> Unit,
     onPickLibraryParentFolder: () -> Unit,
+    onPickCloudSyncFolder: () -> Unit,
+    onPickRtpFolder: () -> Unit,
     onPickZipArchive: () -> Unit,
     onPickCustomCover: (String) -> Unit,
     onPickModFolder: (String) -> Unit,
     onPickImportSaveZip: (GameEntity) -> Unit,
     onPickExportSnapshot: (SaveSnapshotEntity) -> Unit,
+    onPickExportDiagnostics: (GameEntity?) -> Unit,
     onLaunchGame: (GameEntity, Boolean, Boolean) -> Unit,
     onInstallApk: (java.io.File) -> Unit
 ) {
@@ -303,10 +354,19 @@ private fun AmoledConsoleRootShell(
     val statusMsg by viewModel.statusMessage.collectAsState()
     val auditReport by viewModel.auditReport.collectAsState()
     val auditRunning by viewModel.auditRunning.collectAsState()
+    val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsState()
+    val rtpSlots by viewModel.rtpSlots.collectAsState()
+    val selfHealEvents by viewModel.selfHealEvents.collectAsState()
     val controllers by gamepadMonitor.controllers.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var selectedGameId by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(gamepadTabTick) {
+        if (gamepadTabTick > 0 && selectedGameId == null) {
+            currentTab = (currentTab + gamepadTabDir + 5) % 5
+        }
+    }
 
     LaunchedEffect(statusMsg) {
         if (!statusMsg.isNullOrBlank()) {
@@ -336,11 +396,11 @@ private fun AmoledConsoleRootShell(
 
     val destinations = remember {
         listOf(
-            DockDestination(0, "Library", Icons.Rounded.SportsEsports, WinPlayColors.AccentWhite),
-            DockDestination(1, "Engines", Icons.Rounded.Extension, WinPlayColors.AccentWhite),
-            DockDestination(2, "Cheats", Icons.Rounded.Bolt, WinPlayColors.StatusGold),
-            DockDestination(3, "Vault", Icons.Rounded.Inventory2, WinPlayColors.AccentWhite),
-            DockDestination(4, "Settings", Icons.Rounded.Settings, WinPlayColors.AccentWhite)
+            DockDestination(0, "Library", WinPlayIcons.ConsoleHome, WinPlayColors.AccentWhite),
+            DockDestination(1, "Engines", WinPlayIcons.EngineHub, WinPlayColors.AccentBlue),
+            DockDestination(2, "Cheats", WinPlayIcons.TrainerBolt, WinPlayColors.StatusGold),
+            DockDestination(3, "Vault", WinPlayIcons.SaveVault, WinPlayColors.StatusGreen),
+            DockDestination(4, "Settings", WinPlayIcons.SystemDial, WinPlayColors.AccentViolet)
         )
     }
 
@@ -361,19 +421,26 @@ private fun AmoledConsoleRootShell(
                 val mods by viewModel.observeModsForGame(activeDetailGame.id).collectAsState(initial = emptyList())
                 val snaps by viewModel.observeSnapshotsForGame(activeDetailGame.id).collectAsState(initial = emptyList())
                 val crashes by viewModel.observeCrashLogs(activeDetailGame.id).collectAsState(initial = emptyList())
+                val conflicts = remember(mods) { viewModel.detectModConflicts(mods) }
+                val screenshots = remember(activeDetailGame.title) { viewModel.listGameScreenshots(activeDetailGame.title) }
 
                 GameDetailScreen(
                     game = activeDetailGame,
                     mods = mods,
+                    modConflicts = conflicts,
                     snapshots = snaps,
                     crashLogs = crashes,
+                    screenshots = screenshots,
                     canLaunchInApp = viewModel.canLaunchInAppEngine(activeDetailGame),
                     matchingInstalledPlugin = viewModel.findInstalledPluginFor(activeDetailGame),
                     matchingCatalogPlugin = viewModel.findCatalogPluginFor(activeDetailGame),
                     windowsContainers = windowsContainers,
                     onBack = { selectedGameId = null },
                     onPlay = { openCheats -> onLaunchGame(activeDetailGame, false, openCheats) },
-                    onRunBugAudit = viewModel::runBugAudit,
+                    onRunBugAudit = viewModel::runAutonomousSelfHeal,
+                    onExportDiagnosticBundle = { onPickExportDiagnostics(activeDetailGame) },
+                    onUpdateCollectionTag = { tag -> viewModel.updateCollectionTag(activeDetailGame.id, tag) },
+                    onSetScreenshotAsCover = { path -> viewModel.setScreenshotAsCover(activeDetailGame.id, path) },
                     onDownloadRecommendedPlugin = { entry ->
                         viewModel.downloadPlugin(entry)
                         selectedGameId = null
@@ -411,6 +478,7 @@ private fun AmoledConsoleRootShell(
                         installedRuntimeCount = installedPlugins.size,
                         totalModCount = allMods.size,
                         totalSnapshotCount = allSnapshots.size,
+                        selfHealCount = selfHealEvents.size,
                         searchQuery = searchQuery,
                         engineFilter = engineFilter,
                         gridView = settings.libraryGridView,
@@ -422,7 +490,7 @@ private fun AmoledConsoleRootShell(
                         onToggleGridView = viewModel::setLibraryGridView,
                         onSortModeChange = viewModel::setLibrarySortMode,
                         onRequestAllFilesAccess = onRequestAllFilesAccess,
-                        onRunBugAudit = viewModel::runBugAudit,
+                        onRunSelfHealAndAudit = viewModel::runAutonomousSelfHeal,
                         onPickSingleGameFolder = onPickSingleGameFolder,
                         onPickLibraryParentFolder = onPickLibraryParentFolder,
                         onPickZipArchive = onPickZipArchive,
@@ -436,10 +504,12 @@ private fun AmoledConsoleRootShell(
                     1 -> PluginHubScreen(
                         items = hubItems,
                         installedPlugins = installedPlugins,
+                        rtpSlots = rtpSlots,
                         hubOnline = hubOnline,
                         loading = hubLoading,
                         downloadState = downloadState,
                         onRefresh = viewModel::refreshEnvironment,
+                        onPickRtpFolder = onPickRtpFolder,
                         onDownloadPlugin = viewModel::downloadPlugin,
                         onCancelDownload = viewModel::cancelActiveDownload,
                         onUninstallRuntimePack = viewModel::uninstallRuntimePack
@@ -456,6 +526,9 @@ private fun AmoledConsoleRootShell(
                         games = games,
                         snapshots = allSnapshots,
                         mods = allMods,
+                        cloudSyncConnected = settings.cloudSyncFolderUri.isNotBlank(),
+                        onPickCloudSyncFolder = onPickCloudSyncFolder,
+                        onSyncCloudNow = viewModel::syncCloudSaves,
                         onRestoreSnapshot = { g, s -> viewModel.restoreSaveSnapshot(g, s) },
                         onExportSnapshot = onPickExportSnapshot,
                         onDeleteSnapshot = viewModel::deleteSnapshot,
@@ -466,14 +539,24 @@ private fun AmoledConsoleRootShell(
                         settings = settings,
                         hasAllFilesAccess = hasAllFilesAccess,
                         auditRunning = auditRunning,
+                        cacheSizeBytes = cacheSizeBytes,
+                        selfHealEvents = selfHealEvents,
                         connectedControllers = controllers,
                         windowsContainers = windowsContainers,
-                        onRunBugAudit = viewModel::runBugAudit,
+                        onRunSelfHealAndAudit = viewModel::runAutonomousSelfHeal,
+                        onExportDiagnosticBundle = { onPickExportDiagnostics(null) },
+                        onClearPackCache = viewModel::clearPackCache,
+                        onPickCloudSyncFolder = onPickCloudSyncFolder,
                         onRequestAllFilesAccess = onRequestAllFilesAccess,
                         onDarkThemeChange = viewModel::setDarkTheme,
                         onDynamicMaterialYouChange = viewModel::setDynamicMaterialYou,
                         onAmbientAnimationsChange = viewModel::setAmbientAnimations,
+                        onAutoSelfHealChange = viewModel::setAutoSelfHeal,
                         onDefaultFpsHudChange = viewModel::setDefaultShowFpsHud,
+                        onShowExtendedTelemetryChange = viewModel::setShowExtendedTelemetry,
+                        onDefaultFpsCapChange = viewModel::setDefaultFpsCap,
+                        onBatterySaverGlobalChange = viewModel::setBatterySaverGlobal,
+                        onGamepadUiNavChange = viewModel::setGamepadUiNavigation,
                         onAutoBackupChange = viewModel::setAutoBackupSavesOnLaunch,
                         onPreferExternalFlashChange = viewModel::setPreferExternalFlashPlugin,
                         onSaveHubUrl = viewModel::setHubManifestUrl
@@ -501,12 +584,11 @@ private fun AmoledConsoleRootShell(
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
-        // Bug Audit Results Modal
         auditReport?.let { report ->
             BugAuditDialog(
                 report = report,
                 isRunning = auditRunning,
-                onReRun = viewModel::runBugAudit,
+                onReRun = viewModel::runAutonomousSelfHeal,
                 onDismiss = viewModel::dismissAuditReport,
                 onFixAction = { action ->
                     when (action) {

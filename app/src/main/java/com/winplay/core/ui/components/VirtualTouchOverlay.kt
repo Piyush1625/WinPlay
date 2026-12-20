@@ -1,6 +1,10 @@
 package com.winplay.core.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -10,6 +14,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winplay.core.ui.theme.WinPlayColors
 import com.winplay.sdk.TouchControlSpec
+import com.winplay.sdk.WinPlayJson
 import com.winplay.sdk.WinPlayTouchLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -94,7 +100,7 @@ fun VirtualTouchOverlay(
     fun snapValue(v: Float): Float =
         if (layout.snapToGrid) (v * 50f).roundToInt() / 50f else v
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().displayCutoutPadding()) {
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
         val heightPx = with(density) { maxHeight.toPx() }.coerceAtLeast(1f)
 
@@ -249,12 +255,33 @@ fun VirtualTouchOverlay(
                         }
                     }
 
-                    // 1-Tap Layout Presets Strip
+                    // 1-Tap Layout Presets + JSON Export/Import Strip
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         item { WinPlayFilterPill("RPG Full", false, { onLayoutChanged(WinPlayTouchLayout.defaultLayout()); selectedControlId = null }) }
                         item { WinPlayFilterPill("VN Minimal", false, { onLayoutChanged(WinPlayTouchLayout.visualNovelMinimal()); selectedControlId = null }) }
                         item { WinPlayFilterPill("Compact", false, { onLayoutChanged(WinPlayTouchLayout.compactThumb()); selectedControlId = null }) }
                         item { WinPlayFilterPill("Hide All", !layout.enabled, { onLayoutChanged(layout.copy(enabled = !layout.enabled)) }) }
+                        item {
+                            WinPlayFilterPill("Copy JSON", false, {
+                                val raw = WinPlayJson.encodeToString(WinPlayTouchLayout.serializer(), layout)
+                                val cm = view.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("WinPlay Layout JSON", raw))
+                                Toast.makeText(view.context, "Copied button layout JSON", Toast.LENGTH_SHORT).show()
+                            }, WinPlayColors.AccentBlue)
+                        }
+                        item {
+                            WinPlayFilterPill("Paste JSON", false, {
+                                val cm = view.context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val txt = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                                val parsed = runCatching { WinPlayJson.decodeFromString(WinPlayTouchLayout.serializer(), txt) }.getOrNull()
+                                if (parsed != null) {
+                                    onLayoutChanged(parsed)
+                                    Toast.makeText(view.context, "Imported layout JSON", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(view.context, "Clipboard has no valid WinPlay layout JSON", Toast.LENGTH_SHORT).show()
+                                }
+                            }, WinPlayColors.StatusGreen)
+                        }
                     }
 
                     Row(

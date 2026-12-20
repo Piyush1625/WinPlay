@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,12 +46,15 @@ import com.winplay.core.plugin.InstalledPluginInfo
 import com.winplay.core.plugin.PluginDownloadState
 import com.winplay.core.plugin.PluginHubItem
 import com.winplay.core.plugin.PluginInstallStatus
+import com.winplay.core.saves.RtpSlotStatus
 import com.winplay.core.ui.components.PlasmaButtonStyle
 import com.winplay.core.ui.components.WinPlayAnimatedProgressBar
 import com.winplay.core.ui.components.WinPlayGlassCard
 import com.winplay.core.ui.components.WinPlayGroupDivider
 import com.winplay.core.ui.components.WinPlayGroupedCard
+import com.winplay.core.ui.components.WinPlayIcons
 import com.winplay.core.ui.components.WinPlayPlasmaButton
+import com.winplay.core.ui.components.WinPlaySearchCapsule
 import com.winplay.core.ui.components.WinPlaySectionHeader
 import com.winplay.core.ui.components.WinPlaySegmentedBar
 import com.winplay.core.ui.theme.WinPlayColors
@@ -59,83 +63,142 @@ import com.winplay.core.ui.theme.formatSpeed
 import com.winplay.sdk.WinPlayPluginCatalogEntry
 
 /**
- * Cleanly Separated Pure Black AMOLED Engines & Plugins Hub.
- * 3 focused tabs (`Ren'Py & Packs` | `RPGM & Native` | `Built-In Core`) — zero vertical clutter.
+ * Pure Black AMOLED Engines, Plugins & RPG Maker RTP Vault Hub (WinPlay v3.0).
  */
 @Composable
 fun PluginHubScreen(
     items: List<PluginHubItem>,
     installedPlugins: List<InstalledPluginInfo>,
+    rtpSlots: List<RtpSlotStatus>,
     hubOnline: Boolean,
     loading: Boolean,
     downloadState: PluginDownloadState,
     onRefresh: () -> Unit,
+    onPickRtpFolder: () -> Unit,
     onDownloadPlugin: (WinPlayPluginCatalogEntry) -> Unit,
     onCancelDownload: () -> Unit,
     onUninstallRuntimePack: (String, String) -> Unit
 ) {
     var segIndex by remember { mutableIntStateOf(0) }
+    var search by remember { mutableStateOf("") }
 
-    val filtered = remember(items, segIndex) {
-        when (segIndex) {
+    val filtered = remember(items, segIndex, search) {
+        val tabBase = when (segIndex) {
             0 -> items.filter { it.entry.packageType == "RUNTIME_PACK" || it.entry.engineId.startsWith("renpy") }
             1 -> items.filter { it.entry.packageType != "RUNTIME_PACK" && !it.entry.engineId.startsWith("renpy") }
             else -> emptyList()
         }
+        if (search.isBlank()) tabBase
+        else tabBase.filter {
+            it.entry.displayName.contains(search, true) || it.entry.description.contains(search, true) || it.entry.engineId.contains(search, true)
+        }
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
         item {
-            WinPlaySectionHeader(
-                eyebrow = "${installedPlugins.size + 4} ready • ${if (hubOnline) "Synced" else "Direct catalog"}",
-                title = "Engines",
-                trailing = {
-                    IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(18.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                WinPlaySectionHeader(
+                    eyebrow = "${installedPlugins.size + 4} engines ready • ${if (hubOnline) "Synced" else "Direct catalog"}",
+                    title = "Engines",
+                    trailing = {
+                        IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
                     }
+                )
+                WinPlaySearchCapsule(
+                    query = search,
+                    onQueryChange = { search = it },
+                    placeholder = "Search Ren'Py, RPG Maker, Godot, Flash..."
+                )
+                if (loading) {
+                    WinPlayAnimatedProgressBar(progress = 0.55f, accent = WinPlayColors.AccentWhite)
                 }
-            )
-            if (loading) {
-                Spacer(Modifier.height(10.dp))
-                WinPlayAnimatedProgressBar(progress = 0.55f, accent = WinPlayColors.AccentWhite)
             }
         }
 
         item {
             WinPlaySegmentedBar(
-                options = listOf("Ren'Py & Packs", "RPGM & Native", "Built-In"),
+                options = listOf("Ren'Py", "Native APK", "RTP Vault", "Built-In"),
                 selectedIndex = segIndex,
                 onSelect = { segIndex = it }
             )
         }
 
-        if (segIndex == 2) {
-            item {
-                WinPlayGroupedCard(title = "Pre-Installed Built-In Engines") {
-                    BuiltInCoreRow("RPG Maker MZ", "rmmz_core.js • Sync nw.js/fs + Live Cheats")
-                    WinPlayGroupDivider()
-                    BuiltInCoreRow("RPG Maker MV", "www/ & root layout • Sync nw.js/fs + Live Cheats")
-                    WinPlayGroupDivider()
-                    BuiltInCoreRow("HTML5 / Twine / Tyrano / Unity WebGL", "COOP/COEP + Brotli/Gzip + Live Cheats")
-                    WinPlayGroupDivider()
-                    BuiltInCoreRow("Adobe Flash (.swf)", "Built-in player + offline Ruffle pack support")
+        when (segIndex) {
+            2 -> {
+                // RPG Maker RTP Auto-Manager (Feature #13)
+                item {
+                    WinPlayGroupedCard(title = "RPG Maker Shared RTP Vault") {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "Point WinPlay to your RTP parent folder containing RPGXP, RPGVX, RPGVXAce, RPG2000, or RPG2003 assets to prevent missing graphics/audio crashes.",
+                                color = WinPlayColors.TextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                            WinPlayPlasmaButton(
+                                text = "Select Shared RTP Folder",
+                                onClick = onPickRtpFolder,
+                                icon = WinPlayIcons.FolderPlus,
+                                style = PlasmaButtonStyle.PRIMARY,
+                                compact = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                        rtpSlots.forEach { slot ->
+                            WinPlayGroupDivider()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(slot.label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("${slot.folderName}/ • ${slot.fileCount} files", color = WinPlayColors.TextSecondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
+                                }
+                                Text(
+                                    text = if (slot.installed) "INSTALLED" else "MISSING",
+                                    color = if (slot.installed) WinPlayColors.StatusGreen else WinPlayColors.TextMuted,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
-        } else {
-            items(filtered, key = { it.entry.id }) { item ->
-                SeparatedPluginCard(
-                    item = item,
-                    downloadState = downloadState,
-                    onDownload = { onDownloadPlugin(item.entry) },
-                    onCancel = onCancelDownload,
-                    onUninstall = { onUninstallRuntimePack(item.entry.engineId, item.entry.displayName) }
-                )
+
+            3 -> {
+                item {
+                    WinPlayGroupedCard(title = "Pre-Installed Built-In Engines") {
+                        BuiltInCoreRow("RPG Maker MZ", "rmmz_core.js • Sync nw.js/fs + 60 FPS Pacer + 15 Cheats")
+                        WinPlayGroupDivider()
+                        BuiltInCoreRow("RPG Maker MV", "www/ & root layout • .rpgmvp Decrypter + Live Cheats")
+                        WinPlayGroupDivider()
+                        BuiltInCoreRow("HTML5 / Twine / Tyrano / Unity WebGL", "COOP/COEP + Brotli/Gzip + Mobile Audio Unlock")
+                        WinPlayGroupDivider()
+                        BuiltInCoreRow("Adobe Flash (.swf)", "Built-in Ruffle player + Offline WASM pack + .sol Saves")
+                    }
+                }
+            }
+
+            else -> {
+                items(filtered, key = { it.entry.id }) { item ->
+                    SeparatedPluginCard(
+                        item = item,
+                        downloadState = downloadState,
+                        onDownload = { onDownloadPlugin(item.entry) },
+                        onCancel = onCancelDownload,
+                        onUninstall = { onUninstallRuntimePack(item.entry.engineId, item.entry.displayName) }
+                    )
+                }
             }
         }
     }
@@ -148,15 +211,27 @@ private fun BuiltInCoreRow(name: String, subtitle: String) {
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(name, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(2.dp))
-            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 11.5.sp)
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(WinPlayColors.SurfaceMid)
+                    .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
+            ) {
+                Icon(WinPlayIcons.EngineHub, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.width(10.dp))
+            Column {
+                Text(name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+            }
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(5.dp))
-            Text("Active", color = WinPlayColors.StatusGreen, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.width(4.dp))
+            Text("Active", color = WinPlayColors.StatusGreen, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -178,22 +253,35 @@ private fun SeparatedPluginCard(
     val anotherBusy = (downloadState is PluginDownloadState.Downloading || downloadState is PluginDownloadState.ExtractingOrVerifying) &&
         !isDownloadingThis && !isExtractingThis
 
-    WinPlayGlassCard(cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
+    WinPlayGlassCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text(entry.displayName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = "${if (isRuntimePack) "In-App Pack" else "Native APK"} • v${entry.versionName} • ${formatByteSize(entry.sizeBytes)}",
-                        color = WinPlayColors.TextSecondary,
-                        fontSize = 11.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(WinPlayColors.SurfaceMid)
+                            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(11.dp))
+                    ) {
+                        Icon(WinPlayIcons.EngineHub, contentDescription = null, tint = if (isRuntimePack) WinPlayColors.StatusGreen else WinPlayColors.AccentBlue, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(entry.displayName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "${if (isRuntimePack) "In-App Pack" else "Native APK"} • v${entry.versionName} • ${formatByteSize(entry.sizeBytes)}",
+                            color = WinPlayColors.TextSecondary,
+                            fontSize = 10.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                 }
 
                 when (item.status) {
@@ -208,7 +296,7 @@ private fun SeparatedPluginCard(
                         ) {
                             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(12.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Ready", color = WinPlayColors.StatusGreen, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                            Text("Ready", color = WinPlayColors.StatusGreen, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                     PluginInstallStatus.UPDATE_AVAILABLE -> {
@@ -218,7 +306,7 @@ private fun SeparatedPluginCard(
                                 .background(WinPlayColors.StatusGold.copy(alpha = 0.14f))
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
-                            Text("Update", color = WinPlayColors.StatusGold, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                            Text("Update", color = WinPlayColors.StatusGold, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                     PluginInstallStatus.NOT_INSTALLED -> Unit

@@ -1,10 +1,12 @@
 package com.winplay.core.runtime
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -12,6 +14,8 @@ import android.graphics.Color as AndroidColor
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -19,6 +23,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -27,6 +32,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -43,6 +49,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,26 +63,23 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExitToApp
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.MonetizationOn
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -94,6 +98,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -107,6 +113,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import coil.compose.AsyncImage
 import com.winplay.core.WinPlayApp
+import com.winplay.core.audit.AssetTrafficEntry
+import com.winplay.core.audit.SelfHealEvent
+import com.winplay.core.audit.WinPlaySelfHealer
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.scanner.EngineType
 import com.winplay.core.ui.components.GamepadMapperDialog
@@ -117,17 +126,19 @@ import com.winplay.core.ui.components.WinPlayFilterPill
 import com.winplay.core.ui.components.WinPlayGlassCard
 import com.winplay.core.ui.components.WinPlayGroupDivider
 import com.winplay.core.ui.components.WinPlayGroupedCard
+import com.winplay.core.ui.components.WinPlayIcons
 import com.winplay.core.ui.components.WinPlayPlasmaButton
 import com.winplay.core.ui.components.WinPlayProceduralCover
 import com.winplay.core.ui.components.WinPlayToggle
 import com.winplay.core.ui.theme.WinPlayColors
-import com.winplay.core.ui.theme.WinPlayTheme
+import com.winplay.core.ui.theme.formatByteSize
 import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayJson
 import com.winplay.sdk.WinPlayPerformanceProfile
 import com.winplay.sdk.WinPlayTouchLayout
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -135,13 +146,16 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Pure Black AMOLED Universal Game Runner Host Activity.
+ * Pure Black AMOLED Universal Game Runner Host Activity (WinPlay v3.0).
  *
- * - Hosts RPG Maker MV/MZ, Ren'Py 8.x/7.x (with POSIX + Android SAF fallback packing),
- *   HTML5/Twine/Tyrano/Unity WebGL, and Offline Flash (.swf).
- * - Stealth transparent corner triggers keep the gameplay canvas clean while offering 1-tap
- *   access to the Live Cheat Engine and Console Tools Drawer.
- * - Never renders virtual touch controls over boot splash or error screens.
+ * Key Breakthroughs:
+ * - Instant ~1–2s Ren'Py boot via Progressive Download + Zero-Copy `.rpa` Virtual Streaming.
+ * - `onRenderProcessGone()` crash/OOM interceptor + 30s Boot Watchdog + WinPlay Self-Healer
+ *   (NEVER silently kills the activity back to Library!).
+ * - Dedicated non-overlapping display-cutout-safe HUD slots:
+ *   Top-Left = Menu ONLY | Top-Center = Telemetry ONLY | Top-Right = Stealth Cheat Trigger!
+ * - 3-Finger Stealth Tap Gesture + Android Back-Button Safety Drawer + 5-Tab Console Drawer
+ *   (Controls, 15 Cheats, Live Memory Scanner/Affection/Labels/Items/Teleport, Network Waterfall, AI & Logs).
  */
 class GameRunnerActivity : ComponentActivity() {
 
@@ -156,7 +170,11 @@ class GameRunnerActivity : ComponentActivity() {
     private var sessionStartMs: Long = 0L
 
     private val consoleLogs = mutableStateListOf<RuntimeConsoleEntry>()
+    private val networkLogs = mutableStateListOf<AssetTrafficEntry>()
+    private val memoryScanHits = mutableStateListOf<MemoryScanHit>()
     private val liveFps = mutableIntStateOf(0)
+    private val liveRamMb = mutableIntStateOf(0)
+    private val liveTempC = mutableFloatStateOf(0f)
     private val rpgState = mutableStateOf(RpgMakerLiveState())
     private val touchLayoutState = mutableStateOf(WinPlayTouchLayout.defaultLayout())
     private val gamepadProfileState = mutableStateOf(WinPlayGamepadProfile.defaultRpgMaker())
@@ -164,16 +182,32 @@ class GameRunnerActivity : ComponentActivity() {
     private val cheatProfileState = mutableStateOf(WinPlayCheatProfile())
     private val launchUrlState = mutableStateOf<String?>(null)
     private val loadErrorState = mutableStateOf<String?>(null)
+    private val rendererCrashedState = mutableStateOf<String?>(null)
+    private val stallWarningState = mutableStateOf<String?>(null)
     private val engineReadyState = mutableStateOf(false)
     private val bootProgressState = mutableFloatStateOf(0.06f)
     private val bootStatusState = mutableStateOf("Initializing WinPlay engine...")
+    private val bootModeTagState = mutableStateOf("")
     private val activeModCountState = mutableIntStateOf(0)
+    private val webViewReloadNonce = mutableIntStateOf(0)
+    private val drawerOpenExternalSignal = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enterImmersiveMode()
         requestGameAudioFocus()
+
+        // Intercept Android Back gesture so players NEVER accidentally kill an unsaved session!
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (!engineReadyState.value) {
+                    finish()
+                } else {
+                    drawerOpenExternalSignal.intValue += 1
+                }
+            }
+        })
 
         val gameId = intent.getStringExtra(EXTRA_GAME_ID)
         val openEditorImmediately = intent.getBooleanExtra(EXTRA_OPEN_LAYOUT_EDITOR, false)
@@ -188,18 +222,31 @@ class GameRunnerActivity : ComponentActivity() {
         sessionStartMs = System.currentTimeMillis()
         val app = WinPlayApp.from(this)
 
+        // Lightweight RAM & Thermal sampler (2s cadence, zero jank)
+        lifecycleScope.launch {
+            while (true) {
+                sampleTelemetry()
+                delay(2500L)
+            }
+        }
+
         setContent {
             WinPlayTheme(darkTheme = true) {
                 val gameSnapshot = activeGameState.value
                 val bridgeSnapshot = currentBridge
+                val selfHealFeed by WinPlaySelfHealer.events.collectAsState()
+
                 if (gameSnapshot == null || (bridgeSnapshot == null && loadErrorState.value == null)) {
                     AmoledBootSplash(
                         game = gameSnapshot,
                         status = bootStatusState.value,
+                        modeTag = bootModeTagState.value,
                         progress = bootProgressState.floatValue,
                         activeModCount = activeModCountState.intValue,
                         cheatsArmed = cheatProfileState.value.masterEnabled,
                         errorCount = consoleLogs.count { it.level == "ERROR" || it.level == "CRASH" },
+                        stallDiagnosis = stallWarningState.value,
+                        onAutoRecoverSafeMode = { triggerSafeModeRecovery(app) },
                         onOpenLogs = null,
                         onCancel = { finish() }
                     )
@@ -208,18 +255,28 @@ class GameRunnerActivity : ComponentActivity() {
                         game = gameSnapshot,
                         launchUrl = launchUrlState.value,
                         loadError = loadErrorState.value,
+                        rendererCrashedMessage = rendererCrashedState.value,
+                        stallDiagnosis = stallWarningState.value,
                         engineReady = engineReadyState.value,
                         bootProgress = bootProgressState.floatValue,
                         bootStatus = bootStatusState.value,
+                        bootModeTag = bootModeTagState.value,
+                        reloadNonce = webViewReloadNonce.intValue,
+                        externalMenuSignal = drawerOpenExternalSignal.intValue,
                         bridge = bridgeSnapshot,
                         fps = liveFps.intValue,
+                        ramMb = liveRamMb.intValue,
+                        tempC = liveTempC.floatValue,
                         activeModCount = activeModCountState.intValue,
                         touchLayout = touchLayoutState.value,
                         gamepadProfile = gamepadProfileState.value,
                         perfProfile = perfProfileState.value,
                         cheatProfile = cheatProfileState.value,
                         rpgState = rpgState.value,
+                        memoryScanHits = memoryScanHits,
                         consoleLogs = consoleLogs,
+                        networkLogs = networkLogs,
+                        selfHealEvents = selfHealFeed,
                         controllersFlow = monitor.controllers,
                         initialEditing = openEditorImmediately,
                         initialCheatsDrawer = openCheatsImmediately,
@@ -232,9 +289,26 @@ class GameRunnerActivity : ComponentActivity() {
                                         bootProgressState.floatValue = 1f
                                         engineReadyState.value = true
                                     }
-                                }, 900L)
+                                }, 850L)
                             }
                         },
+                        onRendererProcessGone = { didCrash ->
+                            runOnUiThread {
+                                webView?.destroy()
+                                webView = null
+                                rendererCrashedState.value = if (didCrash) {
+                                    "WebView graphics renderer crashed. WinPlay AI can immediately reboot in Low-RAM Safe Mode."
+                                } else {
+                                    "Android freed WebView memory (OOM protection). WinPlay AI can immediately reboot in Progressive Low-RAM Safe Mode."
+                                }
+                                WinPlaySelfHealer.recordHeal(
+                                    category = "OOM Interceptor",
+                                    issue = if (didCrash) "WebView renderer crash caught" else "WebView OOM kill intercepted",
+                                    fix = "Kept session alive & prepared Low-RAM Safe Mode recovery"
+                                )
+                            }
+                        },
+                        onAutoRecoverSafeMode = { triggerSafeModeRecovery(app) },
                         onVirtualKey = { domKey, code, down -> injectVirtualKey(domKey, code, down) },
                         onTouchLayoutChanged = { updated -> touchLayoutState.value = updated },
                         onSaveTouchLayout = {
@@ -251,12 +325,22 @@ class GameRunnerActivity : ComponentActivity() {
                                 Toast.makeText(this@GameRunnerActivity, "Controller profile saved", Toast.LENGTH_SHORT).show()
                             }
                         },
+                        onUpdatePerfProfile = { updated ->
+                            perfProfileState.value = updated
+                            lifecycleScope.launch { app.repository.updatePerfProfile(gameSnapshot.id, updated) }
+                            val cap = if (updated.batterySaverMode) 30 else updated.targetFpsCap
+                            webView?.evaluateJavascript("window.__winplayFpsCap = $cap;", null)
+                        },
                         onUpdateCheatProfile = { updated ->
+                            val wasDangerous = !cheatProfileState.value.oneHitKill && updated.oneHitKill
+                            if (wasDangerous && updated.autoBackupBeforeInject) {
+                                lifecycleScope.launch {
+                                    app.repository.createSaveSnapshot(gameSnapshot, "Auto-Backup Before Cheat")
+                                }
+                            }
                             cheatProfileState.value = updated
                             pushCheatProfileToWebView(updated)
-                            lifecycleScope.launch {
-                                app.repository.updateCheatProfile(gameSnapshot.id, updated)
-                            }
+                            lifecycleScope.launch { app.repository.updateCheatProfile(gameSnapshot.id, updated) }
                         },
                         onTriggerCheatAction = { action, value ->
                             webView?.evaluateJavascript(
@@ -265,20 +349,35 @@ class GameRunnerActivity : ComponentActivity() {
                             )
                             Toast.makeText(this@GameRunnerActivity, "Cheat injected", Toast.LENGTH_SHORT).show()
                         },
+                        onScanMemory = { mode, target ->
+                            val safe = target.replace("'", "")
+                            webView?.evaluateJavascript("window.__winplayScanMemory && window.__winplayScanMemory('$mode', '$safe');", null)
+                        },
+                        onToggleFreezePin = { key, value ->
+                            val cur = cheatProfileState.value
+                            val nextPins = cur.pinnedFreezeVars.toMutableMap()
+                            if (nextPins.containsKey(key)) nextPins.remove(key) else nextPins[key] = value
+                            val updated = cur.copy(masterEnabled = true, pinnedFreezeVars = nextPins)
+                            cheatProfileState.value = updated
+                            pushCheatProfileToWebView(updated)
+                            lifecycleScope.launch { app.repository.updateCheatProfile(gameSnapshot.id, updated) }
+                        },
                         onRefreshRpgState = {
                             webView?.evaluateJavascript("window.__winplayGetRpgState && window.__winplayGetRpgState();", null)
                         },
                         onPatchRpgState = { kind, idStr, value ->
                             val safeId = idStr.replace("'", "\\'")
                             val safeVal = value.replace("'", "\\'")
-                            val argId = if (kind == "renpy_var") "'$safeId'" else safeId.ifBlank { "0" }
+                            val argId = if (kind == "renpy_var" || kind == "renpy_jump") "'$safeId'" else safeId.ifBlank { "0" }
                             webView?.evaluateJavascript(
                                 "window.__winplayPatchRpgState && window.__winplayPatchRpgState('$kind', $argId, '$safeVal');",
                                 null
                             )
                         },
                         onQuickSaveBackup = {
+                            webView?.evaluateJavascript("window.__winplayMirrorRenPySaves && window.__winplayMirrorRenPySaves();", null)
                             lifecycleScope.launch {
+                                delay(250L)
                                 val res = app.repository.createSaveSnapshot(gameSnapshot, "In-Game Snapshot")
                                 val msg = if (res.isSuccess) "Save ZIP backed up" else "No save files found yet"
                                 Toast.makeText(this@GameRunnerActivity, msg, Toast.LENGTH_SHORT).show()
@@ -293,10 +392,12 @@ class GameRunnerActivity : ComponentActivity() {
                             Toast.makeText(this@GameRunnerActivity, "Copied ${consoleLogs.size} lines", Toast.LENGTH_SHORT).show()
                         },
                         onReload = {
+                            rendererCrashedState.value = null
+                            stallWarningState.value = null
                             engineReadyState.value = false
-                            bootProgressState.floatValue = 0.54f
+                            bootProgressState.floatValue = 0.52f
                             bootStatusState.value = "Reloading game engine..."
-                            webView?.reload()
+                            webViewReloadNonce.intValue += 1
                         },
                         onExit = { finish() }
                     )
@@ -304,154 +405,272 @@ class GameRunnerActivity : ComponentActivity() {
             }
         }
 
+        // Launch game pipeline
         lifecycleScope.launch {
-            val game = app.repository.getGameById(gameId)
-            if (game == null) {
-                Toast.makeText(this@GameRunnerActivity, "Game not found", Toast.LENGTH_SHORT).show()
-                finish()
-                return@launch
-            }
-            activeGameState.value = game
-            val appSettings = app.settingsStore.settings.first()
-            val perf = game.perfProfile().let { p ->
-                p.copy(showFpsHud = p.showFpsHud && appSettings.defaultShowFpsHud)
-            }
-            val touch = game.touchLayout()
-            val pad = game.gamepadProfile()
-            val rawCheat = game.cheatProfile()
-            val effectiveCheat = if (!rawCheat.masterEnabled && appSettings.globalCheatProfile.masterEnabled) {
-                appSettings.globalCheatProfile
-            } else {
-                rawCheat
-            }
+            bootGameSession(app, gameId)
+        }
+    }
 
-            perfProfileState.value = perf
-            touchLayoutState.value = touch
-            gamepadProfileState.value = pad
-            cheatProfileState.value = effectiveCheat
-            gamepadProcessor = GamepadEventProcessor(pad)
-            applyOrientation(perf.orientationMode)
+    private suspend fun bootGameSession(app: WinPlayApp, gameId: String, overridePerf: WinPlayPerformanceProfile? = null) {
+        val game = app.repository.getGameById(gameId)
+        if (game == null) {
+            Toast.makeText(this@GameRunnerActivity, "Game not found", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        activeGameState.value = game
+        val appSettings = app.settingsStore.settings.first()
+        val gameRoot = File(game.rootPath)
+        val engineType = EngineType.byId(game.engineTypeId)
 
-            bootProgressState.floatValue = 0.14f
-            bootStatusState.value = "Indexing game files & mod layers..."
-
-            val enabledMods = app.repository.getEnabledModsForGame(game.id)
-            val modDirs = enabledMods.map { File(it.modDirPath) }.filter { it.isDirectory }
-            val gameRoot = File(game.rootPath)
-            val isWwwSubdir = game.entryRelativePath.startsWith("www/", ignoreCase = true) &&
-                File(gameRoot, "www").isDirectory
-            val contentRoot = if (isWwwSubdir) File(gameRoot, "www") else gameRoot
-            val serverEntry = if (isWwwSubdir) game.entryRelativePath.removePrefix("www/") else game.entryRelativePath
-
-            val vfs = withContext(Dispatchers.IO) {
-                ModOverlayVfs(baseDir = contentRoot, modDirs = modDirs, caseInsensitive = perf.enableCaseInsensitiveVfs)
-            }
-            activeModCountState.intValue = enabledMods.size
-
-            val saveDir = File(game.saveDirPath).apply { mkdirs() }
-            currentBridge = NodeJsPolyfillBridge(
-                vfs = vfs,
-                gameRootDir = gameRoot,
-                saveDir = saveDir,
-                onConsoleLog = { entry ->
-                    runOnUiThread {
-                        if (consoleLogs.size > 300) consoleLogs.removeAt(0)
-                        consoleLogs.add(entry)
-                    }
-                },
-                onFpsUpdate = { fps -> runOnUiThread { liveFps.intValue = fps } },
-                onRpgStateSnapshot = { state -> runOnUiThread { rpgState.value = state } },
-                onBootProgress = { webFraction, stage ->
-                    runOnUiThread {
-                        if (!engineReadyState.value) {
-                            val mapped = 0.52f + webFraction.coerceIn(0f, 1f) * 0.46f
-                            if (mapped >= bootProgressState.floatValue) {
-                                bootProgressState.floatValue = mapped
-                            }
-                            if (stage.isNotBlank()) bootStatusState.value = stage
-                        }
-                    }
-                },
-                onEngineReady = {
-                    runOnUiThread {
-                        bootProgressState.floatValue = 1.0f
-                        bootStatusState.value = "Ready"
-                        engineReadyState.value = true
-                    }
-                },
-                onBootError = { msg ->
-                    runOnUiThread {
-                        if (!engineReadyState.value && loadErrorState.value == null) {
-                            loadErrorState.value = msg
-                        }
-                    }
-                }
+        var perf = (overridePerf ?: game.perfProfile()).let { p ->
+            p.copy(
+                showFpsHud = p.showFpsHud && appSettings.defaultShowFpsHud,
+                showExtendedTelemetry = p.showExtendedTelemetry || appSettings.showExtendedTelemetry,
+                batterySaverMode = p.batterySaverMode || appSettings.batterySaverGlobal,
+                selfHealEnabled = p.selfHealEnabled && appSettings.autoSelfHeal
             )
+        }
 
-            val engineType = EngineType.byId(game.engineTypeId)
-            var runtimePackDir: File? = null
-            var renpyZip: File? = null
+        // Autonomous Self-Healer Pre-Flight Checks (RAM / OOM Guard + 120Hz Refresh Pacing!)
+        if (perf.selfHealEnabled) {
+            val memAssess = withContext(Dispatchers.IO) {
+                WinPlaySelfHealer.assessPreFlightMemory(this@GameRunnerActivity, gameRoot, perf)
+            }
+            if (memAssess.forceProgressiveStreaming && !perf.renpyProgressiveStreaming) {
+                perf = perf.copy(renpyProgressiveStreaming = true)
+            }
+            if (memAssess.recommendedResolutionScale < perf.resolutionScale) {
+                perf = perf.copy(resolutionScale = memAssess.recommendedResolutionScale)
+            }
+            val displayHz = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.refreshRate ?: 60f else 60f
+            }.getOrDefault(60f)
+            perf = WinPlaySelfHealer.healRefreshRateForEngine(engineType, displayHz, perf)
+        }
 
-            if (engineType == EngineType.RENPY_8 || engineType == EngineType.RENPY_7) {
-                runtimePackDir = app.runtimePacks.getRuntimeDir(engineType.pluginEngineId)
-                    ?: app.runtimePacks.getRuntimeDir(EngineType.RENPY_8.pluginEngineId)
-                if (runtimePackDir == null) {
-                    loadErrorState.value = "Ren'Py Engine Pack not installed. Open Engines and tap Download on 'Ren'Py 8.3 Instant Engine Pack'."
-                    return@launch
+        val touch = game.touchLayout()
+        val pad = game.gamepadProfile()
+        val rawCheat = game.cheatProfile()
+        val effectiveCheat = if (!rawCheat.masterEnabled && appSettings.globalCheatProfile.masterEnabled) {
+            appSettings.globalCheatProfile
+        } else {
+            rawCheat
+        }
+
+        perfProfileState.value = perf
+        touchLayoutState.value = touch
+        gamepadProfileState.value = pad
+        cheatProfileState.value = effectiveCheat
+        gamepadProcessor = GamepadEventProcessor(pad)
+        applyOrientation(perf.orientationMode)
+
+        bootProgressState.floatValue = 0.14f
+        bootStatusState.value = "Preparing lazy VFS & mod layers..."
+
+        val enabledMods = app.repository.getEnabledModsForGame(game.id)
+        val modDirs = enabledMods.map { File(it.modDirPath) }.filter { it.isDirectory }
+        val isWwwSubdir = game.entryRelativePath.startsWith("www/", ignoreCase = true) &&
+            File(gameRoot, "www").isDirectory
+        val contentRoot = if (isWwwSubdir) File(gameRoot, "www") else gameRoot
+        val serverEntry = if (isWwwSubdir) game.entryRelativePath.removePrefix("www/") else game.entryRelativePath
+
+        val vfs = withContext(Dispatchers.IO) {
+            ModOverlayVfs(baseDir = contentRoot, modDirs = modDirs, caseInsensitive = perf.enableCaseInsensitiveVfs)
+        }
+        activeModCountState.intValue = enabledMods.size
+
+        val saveDir = File(game.saveDirPath).apply { mkdirs() }
+        currentBridge = NodeJsPolyfillBridge(
+            vfs = vfs,
+            gameRootDir = gameRoot,
+            saveDir = saveDir,
+            onConsoleLog = { entry ->
+                runOnUiThread {
+                    if (consoleLogs.size > 300) consoleLogs.removeAt(0)
+                    consoleLogs.add(entry)
                 }
-                bootStatusState.value = "Mounting Ren'Py game assets..."
-                val packRes = withContext(Dispatchers.IO) {
-                    RenPyWebPackBuilder.buildOrReuseGameZip(
-                        gameId = game.id,
-                        gameRoot = gameRoot,
-                        modDirs = modDirs,
-                        cacheRoot = cacheDir,
-                        context = this@GameRunnerActivity,
-                        treeUriString = game.treeUri,
-                        onProgress = { p, label ->
-                            runOnUiThread {
-                                bootProgressState.floatValue = 0.14f + p * 0.34f
-                                bootStatusState.value = label
-                            }
+            },
+            onFpsUpdate = { fps -> runOnUiThread { liveFps.intValue = fps } },
+            onRpgStateSnapshot = { state -> runOnUiThread { rpgState.value = state } },
+            onBootProgress = { webFraction, stage ->
+                runOnUiThread {
+                    if (!engineReadyState.value) {
+                        val mapped = 0.52f + webFraction.coerceIn(0f, 1f) * 0.46f
+                        if (mapped >= bootProgressState.floatValue) {
+                            bootProgressState.floatValue = mapped
                         }
-                    )
+                        if (stage.isNotBlank()) bootStatusState.value = stage
+                    }
                 }
-                if (packRes.isFailure) {
-                    loadErrorState.value = packRes.exceptionOrNull()?.message ?: "Could not package Ren'Py game folder."
-                    return@launch
+            },
+            onEngineReady = {
+                runOnUiThread {
+                    bootProgressState.floatValue = 1.0f
+                    bootStatusState.value = "Ready"
+                    stallWarningState.value = null
+                    engineReadyState.value = true
                 }
-                renpyZip = packRes.getOrThrow()
-            } else if (engineType == EngineType.FLASH_SWF) {
-                runtimePackDir = app.runtimePacks.getRuntimeDir(EngineType.FLASH_SWF.pluginEngineId)
+            },
+            onBootError = { msg ->
+                runOnUiThread {
+                    if (!engineReadyState.value && loadErrorState.value == null) {
+                        loadErrorState.value = msg
+                    }
+                }
+            },
+            onSelfHealFromJs = { cat, issue, fix ->
+                WinPlaySelfHealer.recordHeal(cat, issue, fix)
+            },
+            onMemoryScanResults = { hits ->
+                runOnUiThread {
+                    memoryScanHits.clear()
+                    memoryScanHits.addAll(hits)
+                }
             }
+        )
 
-            bootProgressState.floatValue = 0.50f
-            bootStatusState.value = if (engineType == EngineType.RENPY_8 || engineType == EngineType.RENPY_7) {
-                "Starting Ren'Py WebAssembly runtime..."
+        var runtimePackDir: File? = null
+        var renpyPack: RenPyPackResult? = null
+
+        if (engineType == EngineType.RENPY_8 || engineType == EngineType.RENPY_7) {
+            runtimePackDir = app.runtimePacks.getRuntimeDir(engineType.pluginEngineId)
+                ?: app.runtimePacks.getRuntimeDir(EngineType.RENPY_8.pluginEngineId)
+            if (runtimePackDir == null) {
+                loadErrorState.value = "Ren'Py Engine Pack not installed. Open Engines and tap Install on 'Ren'Py 8.3 Instant Engine Pack'."
+                return
+            }
+            bootStatusState.value = "Reading Ren'Py scripts & .rpa indexes..."
+            val packRes = withContext(Dispatchers.IO) {
+                RenPyWebPackBuilder.buildOrReuseInstantPack(
+                    gameId = game.id,
+                    gameRoot = gameRoot,
+                    modDirs = modDirs,
+                    cacheRoot = cacheDir,
+                    progressiveStreaming = perf.renpyProgressiveStreaming,
+                    context = this@GameRunnerActivity,
+                    treeUriString = game.treeUri,
+                    onProgress = { p, label ->
+                        runOnUiThread {
+                            bootProgressState.floatValue = 0.14f + p * 0.34f
+                            bootStatusState.value = label
+                        }
+                    }
+                )
+            }
+            if (packRes.isFailure) {
+                loadErrorState.value = packRes.exceptionOrNull()?.message ?: "Could not package Ren'Py game folder."
+                return
+            }
+            renpyPack = packRes.getOrThrow()
+            bootModeTagState.value = if (renpyPack.progressiveMode) {
+                "INSTANT STREAM • ${formatByteSize(renpyPack.packSizeBytes)} core (${renpyPack.remoteAssetCount} streamed)"
             } else {
-                "Booting embedded game engine..."
+                "COMPACT PACK • ${formatByteSize(renpyPack.packSizeBytes)}"
             }
+            // Auto-extract real cover art straight from RPA if game had none!
+            if (game.coverPath.isNullOrBlank() && renpyPack.rpaReader != null) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val coversDir = File(filesDir, "winplay_covers")
+                    val extracted = WinPlaySelfHealer.autoExtractRealCoverArt(gameRoot, engineType, coversDir, game.id, renpyPack.rpaReader)
+                    if (extracted != null) app.repository.setCoverArtFile(game.id, extracted)
+                }
+            }
+        } else if (engineType == EngineType.FLASH_SWF) {
+            runtimePackDir = app.runtimePacks.getRuntimeDir(EngineType.FLASH_SWF.pluginEngineId)
+        }
 
-            val isRpgMakerWeb = engineType == EngineType.RPG_MAKER_MV || engineType == EngineType.RPG_MAKER_MZ
-            val server = LocalGameServer(
-                vfs = vfs,
-                entryRelativePath = serverEntry,
-                isFlashSwf = engineType == EngineType.FLASH_SWF,
-                perfProfile = perf,
-                initialCheatProfile = effectiveCheat,
-                injectNodeNwPolyfill = isRpgMakerWeb,
-                runtimePackDir = runtimePackDir,
-                renpyGameZip = renpyZip,
-                preferredPort = LocalGameServer.deterministicPortForGame(game.id)
-            )
-            val url = withContext(Dispatchers.IO) {
-                runCatching { server.start() }
-            }.getOrElse { err ->
-                loadErrorState.value = "Server startup failed: ${err.message}"
-                null
+        bootProgressState.floatValue = 0.50f
+        bootStatusState.value = if (engineType == EngineType.RENPY_8 || engineType == EngineType.RENPY_7) {
+            "Starting Ren'Py WebAssembly runtime..."
+        } else {
+            "Booting embedded game engine..."
+        }
+
+        localServer?.stop()
+        val isRpgMakerWeb = engineType == EngineType.RPG_MAKER_MV || engineType == EngineType.RPG_MAKER_MZ
+        val server = LocalGameServer(
+            vfs = vfs,
+            entryRelativePath = serverEntry,
+            isFlashSwf = engineType == EngineType.FLASH_SWF,
+            perfProfile = perf,
+            initialCheatProfile = effectiveCheat,
+            injectNodeNwPolyfill = isRpgMakerWeb,
+            runtimePackDir = runtimePackDir,
+            renpyGameZip = renpyPack?.zipFile,
+            renpyGameDir = renpyPack?.gameDir,
+            rpaReader = renpyPack?.rpaReader,
+            preferredPort = LocalGameServer.deterministicPortForGame(game.id),
+            onAssetTraffic = { entry ->
+                runOnUiThread {
+                    if (networkLogs.size > 200) networkLogs.removeAt(0)
+                    networkLogs.add(entry)
+                }
             }
-            localServer = server
-            launchUrlState.value = url
+        )
+        val url = withContext(Dispatchers.IO) {
+            runCatching { server.start() }
+        }.getOrElse { err ->
+            loadErrorState.value = "Server startup failed: ${err.message}"
+            null
+        }
+        localServer = server
+        launchUrlState.value = url
+        startBootWatchdog()
+    }
+
+    private fun startBootWatchdog() {
+        lifecycleScope.launch {
+            var lastProg = bootProgressState.floatValue
+            var stagnantSeconds = 0
+            while (!engineReadyState.value && loadErrorState.value == null && rendererCrashedState.value == null) {
+                delay(2000L)
+                val nowProg = bootProgressState.floatValue
+                if (nowProg > lastProg + 0.01f) {
+                    lastProg = nowProg
+                    stagnantSeconds = 0
+                    stallWarningState.value = null
+                } else {
+                    stagnantSeconds += 2
+                    if (stagnantSeconds >= 30 && stallWarningState.value == null) {
+                        stallWarningState.value = WinPlaySelfHealer.diagnoseBootStall(
+                            status = bootStatusState.value,
+                            progress = nowProg,
+                            consoleLogs = consoleLogs,
+                            networkLogs = networkLogs
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun triggerSafeModeRecovery(app: WinPlayApp) {
+        val game = activeGameState.value ?: return
+        val healedPerf = WinPlaySelfHealer.buildCrashRecoveryProfile(perfProfileState.value, didCrash = rendererCrashedState.value != null)
+        rendererCrashedState.value = null
+        loadErrorState.value = null
+        stallWarningState.value = null
+        engineReadyState.value = false
+        bootProgressState.floatValue = 0.10f
+        bootStatusState.value = "WinPlay AI: Rebooting in Low-RAM Safe Mode..."
+        lifecycleScope.launch {
+            app.repository.updatePerfProfile(game.id, healedPerf)
+            bootGameSession(app, game.id, overridePerf = healedPerf)
+            webViewReloadNonce.intValue += 1
+        }
+    }
+
+    private fun sampleTelemetry() {
+        runCatching {
+            val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            val usedMb = ((mi.totalMem - mi.availMem) / (1024L * 1024L)).toInt()
+            liveRamMb.intValue = usedMb
+            val bat = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val tempTenths = bat?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+            liveTempC.floatValue = tempTenths / 10f
         }
     }
 
@@ -550,8 +769,19 @@ class GameRunnerActivity : ComponentActivity() {
         runCatching { am.requestAudioFocus(req) }
     }
 
-    override fun onPause() { super.onPause(); webView?.onPause() }
-    override fun onResume() { super.onResume(); enterImmersiveMode(); webView?.onResume() }
+    override fun onPause() {
+        super.onPause()
+        webView?.evaluateJavascript("window.__winplaySetAudioPaused && window.__winplaySetAudioPaused(true);", null)
+        webView?.evaluateJavascript("window.__winplayMirrorRenPySaves && window.__winplayMirrorRenPySaves();", null)
+        webView?.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enterImmersiveMode()
+        webView?.onResume()
+        webView?.evaluateJavascript("window.__winplaySetAudioPaused && window.__winplaySetAudioPaused(false);", null)
+    }
 
     override fun onDestroy() {
         val game = activeGameState.value
@@ -559,8 +789,10 @@ class GameRunnerActivity : ComponentActivity() {
         if (game != null && elapsed > 1000L) {
             val app = WinPlayApp.from(this)
             val crashes = consoleLogs.filter { it.level == "CRASH" || it.level == "ERROR" }
+            val latestHeal = WinPlaySelfHealer.events.value.lastOrNull()?.fixApplied.orEmpty()
             app.applicationScope.launch {
                 app.repository.recordSession(game.id, elapsed)
+                if (latestHeal.isNotBlank()) app.repository.updateSelfHealSummary(game.id, latestHeal)
                 if (crashes.isNotEmpty()) {
                     app.repository.saveCrashLog(
                         gameId = game.id,
@@ -608,10 +840,13 @@ class GameRunnerActivity : ComponentActivity() {
 private fun AmoledBootSplash(
     game: GameEntity?,
     status: String,
+    modeTag: String,
     progress: Float,
     activeModCount: Int,
     cheatsArmed: Boolean,
     errorCount: Int = 0,
+    stallDiagnosis: String? = null,
+    onAutoRecoverSafeMode: () -> Unit,
     onOpenLogs: (() -> Unit)? = null,
     onCancel: () -> Unit
 ) {
@@ -625,21 +860,16 @@ private fun AmoledBootSplash(
         modifier = Modifier
             .fillMaxSize()
             .background(WinPlayColors.AmoledBlack)
-            .padding(24.dp)
+            .displayCutoutPadding()
+            .padding(20.dp)
     ) {
-        // Subtle top-right action cluster (Error Logs pill if errors occur + Cancel exit)
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.align(Alignment.TopEnd)
         ) {
             if (errorCount > 0 && onOpenLogs != null) {
-                WinPlayFilterPill(
-                    label = "Logs ($errorCount)",
-                    selected = true,
-                    onClick = onOpenLogs,
-                    accentColor = WinPlayColors.StatusRed
-                )
+                WinPlayFilterPill("Logs ($errorCount)", true, onOpenLogs, WinPlayColors.StatusRed)
             }
             Box(
                 contentAlignment = Alignment.Center,
@@ -650,110 +880,105 @@ private fun AmoledBootSplash(
                     .border(1.dp, WinPlayColors.HairlineBorder, CircleShape)
                     .clickable(onClick = onCancel)
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Cancel Launch", tint = WinPlayColors.TextSecondary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = WinPlayColors.TextSecondary, modifier = Modifier.size(16.dp))
             }
         }
 
-        // Structured Horizontal Console Launch Card (SINGLE unified loading experience)
-        WinPlayGlassCard(
-            cornerRadius = 18.dp,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth(0.86f)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.align(Alignment.Center).fillMaxWidth(0.88f)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(20.dp),
-                modifier = Modifier.fillMaxWidth().padding(20.dp)
-            ) {
-                // Left: Cover Art Inside Circular Progress Ring
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(92.dp)) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        drawArc(
-                            color = WinPlayColors.HairlineBorder,
-                            startAngle = -90f,
-                            sweepAngle = 360f,
-                            useCenter = false,
-                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                        )
-                        drawArc(
-                            color = Color.White,
-                            startAngle = -90f,
-                            sweepAngle = 360f * progress.coerceIn(0.04f, 1f),
-                            useCenter = false,
-                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(76.dp)
-                            .clip(CircleShape)
-                            .border(1.dp, WinPlayColors.HairlineBorder, CircleShape)
-                    ) {
-                        val cover = game?.coverPath?.let { File(it) }?.takeIf { it.isFile }
-                        if (cover != null) {
-                            AsyncImage(model = cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                        } else {
-                            WinPlayProceduralCover(
-                                title = game?.title ?: "WP",
-                                engineBadge = engine?.shortBadge ?: "CORE",
-                                accent = Color(engine?.accentHex ?: 0xFF3B82F6),
-                                modifier = Modifier.fillMaxSize()
+            WinPlayGlassCard(cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    modifier = Modifier.fillMaxWidth().padding(18.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(88.dp)) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawArc(
+                                color = WinPlayColors.HairlineBorder,
+                                startAngle = -90f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
                             )
+                            drawArc(
+                                color = Color.White,
+                                startAngle = -90f,
+                                sweepAngle = 360f * progress.coerceIn(0.04f, 1f),
+                                useCenter = false,
+                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, WinPlayColors.HairlineBorder, CircleShape)
+                        ) {
+                            val cover = game?.coverPath?.let { File(it) }?.takeIf { it.isFile }
+                            if (cover != null) {
+                                AsyncImage(model = cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                            } else {
+                                WinPlayProceduralCover(
+                                    title = game?.title ?: "WP",
+                                    engineBadge = engine?.shortBadge ?: "CORE",
+                                    accent = Color(engine?.accentHex ?: 0xFF3B82F6),
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = game?.title ?: "Preparing Engine",
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("$pct%", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            BootMetaChip(engine?.shortBadge ?: "ENGINE", WinPlayColors.TextPrimary)
+                            if (modeTag.isNotBlank()) BootMetaChip(modeTag.take(28), WinPlayColors.StatusGreen)
+                            if (activeModCount > 0) BootMetaChip("$activeModCount MODS", WinPlayColors.AccentBlue)
+                            if (cheatsArmed) BootMetaChip("CHEATS", WinPlayColors.StatusGold)
+                        }
+
+                        WinPlayAnimatedProgressBar(progress = progress, accent = WinPlayColors.AccentWhite)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            BootStageRow("Lazy VFS & self-heal RAM guard ready", stage1Done, !stage1Done)
+                            BootStageRow(if (!stage2Done && stage1Done) status else "Progressive core pack & local server live", stage2Done, stage1Done && !stage2Done)
+                            BootStageRow(if (stage2Done && !stage3Done) status else "Initialize runtime & render first frame", stage3Done, stage2Done && !stage3Done)
                         }
                     }
                 }
+            }
 
-                // Right: Unified 3-Stage Launch Pipeline
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (stallDiagnosis != null) {
+                WinPlayGlassCard(accentColor = WinPlayColors.StatusGold, cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(12.dp)
                     ) {
-                        Text(
-                            text = game?.title ?: "Preparing Engine",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "$pct%",
-                            color = Color.White,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        BootMetaChip(engine?.shortBadge ?: "ENGINE", WinPlayColors.TextPrimary)
-                        if (activeModCount > 0) BootMetaChip("$activeModCount MODS", WinPlayColors.AccentBlue)
-                        if (cheatsArmed) BootMetaChip("TRAINER ARMED", WinPlayColors.StatusGold)
-                    }
-
-                    WinPlayAnimatedProgressBar(progress = progress, accent = WinPlayColors.AccentWhite)
-
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        BootStageRow(
-                            label = "Storage & mod layers indexed",
-                            done = stage1Done,
-                            active = !stage1Done
-                        )
-                        BootStageRow(
-                            label = if (!stage2Done && stage1Done) status else "Game assets mounted & local server live",
-                            done = stage2Done,
-                            active = stage1Done && !stage2Done
-                        )
-                        BootStageRow(
-                            label = if (stage2Done && !stage3Done) status else "Initialize runtime & render first frame",
-                            done = stage3Done,
-                            active = stage2Done && !stage3Done
-                        )
+                        Icon(WinPlayIcons.AiShield, contentDescription = null, tint = WinPlayColors.StatusGold, modifier = Modifier.size(18.dp))
+                        Text(stallDiagnosis, color = WinPlayColors.TextPrimary, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                        WinPlayPlasmaButton("AI Safe Mode", onAutoRecoverSafeMode, style = PlasmaButtonStyle.GOLD, compact = true)
                     }
                 }
             }
@@ -770,7 +995,7 @@ private fun BootMetaChip(text: String, tint: Color) {
             .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(6.dp))
             .padding(horizontal = 7.dp, vertical = 2.dp)
     ) {
-        Text(text, color = tint, fontSize = 9.5.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
+        Text(text, color = tint, fontSize = 9.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, maxLines = 1)
     }
 }
 
@@ -807,29 +1032,44 @@ private fun GameRunnerHostScreen(
     game: GameEntity,
     launchUrl: String?,
     loadError: String?,
+    rendererCrashedMessage: String?,
+    stallDiagnosis: String?,
     engineReady: Boolean,
     bootProgress: Float,
     bootStatus: String,
+    bootModeTag: String,
+    reloadNonce: Int,
+    externalMenuSignal: Int,
     bridge: NodeJsPolyfillBridge?,
     fps: Int,
+    ramMb: Int,
+    tempC: Float,
     activeModCount: Int,
     touchLayout: WinPlayTouchLayout,
     gamepadProfile: WinPlayGamepadProfile,
     perfProfile: WinPlayPerformanceProfile,
     cheatProfile: WinPlayCheatProfile,
     rpgState: RpgMakerLiveState,
+    memoryScanHits: List<MemoryScanHit>,
     consoleLogs: List<RuntimeConsoleEntry>,
+    networkLogs: List<AssetTrafficEntry>,
+    selfHealEvents: List<SelfHealEvent>,
     controllersFlow: kotlinx.coroutines.flow.StateFlow<List<ConnectedControllerInfo>>,
     initialEditing: Boolean,
     initialCheatsDrawer: Boolean,
     onAttachWebView: (WebView) -> Unit,
     onNonRenPyPageFinished: () -> Unit,
+    onRendererProcessGone: (Boolean) -> Unit,
+    onAutoRecoverSafeMode: () -> Unit,
     onVirtualKey: (String, Int, Boolean) -> Unit,
     onTouchLayoutChanged: (WinPlayTouchLayout) -> Unit,
     onSaveTouchLayout: () -> Unit,
     onSaveGamepadProfile: (WinPlayGamepadProfile) -> Unit,
+    onUpdatePerfProfile: (WinPlayPerformanceProfile) -> Unit,
     onUpdateCheatProfile: (WinPlayCheatProfile) -> Unit,
     onTriggerCheatAction: (String, Long) -> Unit,
+    onScanMemory: (String, String) -> Unit,
+    onToggleFreezePin: (String, String) -> Unit,
     onRefreshRpgState: () -> Unit,
     onPatchRpgState: (String, String, String) -> Unit,
     onQuickSaveBackup: () -> Unit,
@@ -856,31 +1096,83 @@ private fun GameRunnerHostScreen(
         }
     }
 
+    LaunchedEffect(externalMenuSignal) {
+        if (externalMenuSignal > 0) {
+            drawerOpen = !drawerOpen
+            if (drawerOpen) onRefreshRpgState()
+        }
+    }
+
+    // 3-Finger Stealth Tap Gesture (opens Cheats Drawer even with 0% visible button!)
+    val stealthGestureMod = if (engineReady && cheatProfile.stealthThreeFingerGesture && !drawerOpen && !isEditingLayout) {
+        Modifier.pointerInput(cheatProfile.stealthThreeFingerGesture) {
+            awaitPointerEventScope {
+                var triggered = false
+                while (true) {
+                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                    val pressedCount = ev.changes.count { it.pressed }
+                    if (pressedCount >= 3 && !triggered) {
+                        triggered = true
+                        drawerTab = 1
+                        drawerOpen = true
+                        onRefreshRpgState()
+                    } else if (pressedCount == 0) {
+                        triggered = false
+                    }
+                }
+            }
+        }
+    } else Modifier
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(WinPlayColors.AmoledBlack)
+            .then(stealthGestureMod)
     ) {
-        if (loadError != null) {
-            // Clean Pure Black Error Card — ZERO virtual buttons overlapping!
+        // Error / Renderer Crash Recovery Screen (NEVER overlaps touch buttons!)
+        val activeCrash = rendererCrashedMessage ?: loadError
+        if (activeCrash != null) {
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize().padding(24.dp)
+                modifier = Modifier.fillMaxSize().displayCutoutPadding().padding(24.dp)
             ) {
-                WinPlayGlassCard(accentColor = WinPlayColors.StatusRed, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth(0.84f)) {
+                WinPlayGlassCard(
+                    accentColor = if (rendererCrashedMessage != null) WinPlayColors.StatusGold else WinPlayColors.StatusRed,
+                    cornerRadius = 18.dp,
+                    modifier = Modifier.fillMaxWidth(0.86f)
+                ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth().padding(20.dp)
                     ) {
-                        Text("Runtime Setup Required", color = WinPlayColors.StatusRed, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                        Text(loadError, color = WinPlayColors.TextSecondary, fontSize = 12.sp)
-                        Spacer(Modifier.height(2.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(
+                            imageVector = WinPlayIcons.AiShield,
+                            contentDescription = null,
+                            tint = if (rendererCrashedMessage != null) WinPlayColors.StatusGold else WinPlayColors.StatusRed,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = if (rendererCrashedMessage != null) "WinPlay AI Crash Recovery" else "Runtime Setup Required",
+                            color = Color.White,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(activeCrash, color = WinPlayColors.TextSecondary, fontSize = 12.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WinPlayPlasmaButton(
+                                text = "AI Safe Mode Recover",
+                                onClick = onAutoRecoverSafeMode,
+                                icon = WinPlayIcons.AiShield,
+                                style = PlasmaButtonStyle.GOLD,
+                                compact = true
+                            )
                             if (consoleLogs.isNotEmpty()) {
-                                WinPlayPlasmaButton(text = "Copy Logs", onClick = onCopyLogs, icon = Icons.Rounded.ContentCopy, style = PlasmaButtonStyle.GHOST, compact = true)
+                                WinPlayPlasmaButton("Copy Logs", onCopyLogs, icon = Icons.Rounded.ContentCopy, style = PlasmaButtonStyle.GHOST, compact = true)
                             }
-                            WinPlayPlasmaButton(text = "Return to WinPlay", onClick = onExit, style = PlasmaButtonStyle.PRIMARY, compact = true)
+                            WinPlayPlasmaButton("Library", onExit, style = PlasmaButtonStyle.PRIMARY, compact = true)
                         }
                     }
                 }
@@ -888,59 +1180,75 @@ private fun GameRunnerHostScreen(
             return@Box
         }
 
-        // 1. Live WebView Engine Layer (mounts immediately as soon as local server starts; loads cleanly under the single boot screen!)
+        // 1. Live WebView Layer (re-mounts cleanly on reloadNonce!)
         if (launchUrl != null && bridge != null) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        setBackgroundColor(AndroidColor.BLACK)
-                        setLayerType(
-                            if (perfProfile.rendererBackend == "SOFTWARE") View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
-                            null
-                        )
-                        settings.apply {
-                            javaScriptEnabled = true
-                            domStorageEnabled = true
-                            databaseEnabled = true
-                            allowFileAccess = true
-                            allowContentAccess = true
-                            mediaPlaybackRequiresUserGesture = false
-                            cacheMode = WebSettings.LOAD_NO_CACHE
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
-                            setSupportZoom(false)
-                            if (perfProfile.customUserAgent.isNotBlank()) userAgentString = perfProfile.customUserAgent
-                        }
-                        addJavascriptInterface(bridge, NodeJsPolyfillBridge.JS_BRIDGE_NAME)
-                        webChromeClient = object : WebChromeClient() {
-                            override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
-                                if (cm != null && cm.messageLevel() != ConsoleMessage.MessageLevel.LOG) {
-                                    bridge.reportConsoleMessage(cm.messageLevel().name, "${cm.message()} (${cm.lineNumber()})")
+            androidx.compose.runtime.key(reloadNonce) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            setBackgroundColor(AndroidColor.BLACK)
+                            setLayerType(
+                                if (perfProfile.rendererBackend == "SOFTWARE") View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
+                                null
+                            )
+                            settings.apply {
+                                javaScriptEnabled = true
+                                domStorageEnabled = true
+                                databaseEnabled = true
+                                allowFileAccess = true
+                                allowContentAccess = true
+                                mediaPlaybackRequiresUserGesture = false
+                                cacheMode = if (perfProfile.enableWasmDiskCache) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_NO_CACHE
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
+                                setSupportZoom(false)
+                                if (perfProfile.customUserAgent.isNotBlank()) userAgentString = perfProfile.customUserAgent
+                            }
+                            addJavascriptInterface(bridge, NodeJsPolyfillBridge.JS_BRIDGE_NAME)
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onConsoleMessage(cm: ConsoleMessage?): Boolean {
+                                    if (cm != null && cm.messageLevel() != ConsoleMessage.MessageLevel.LOG) {
+                                        bridge.reportConsoleMessage(cm.messageLevel().name, "${cm.message()} (${cm.lineNumber()})")
+                                    }
+                                    return true
                                 }
-                                return true
                             }
-                        }
-                        webViewClient = object : WebViewClient() {
-                            override fun onPageFinished(view: WebView?, url: String?) {
-                                super.onPageFinished(view, url)
-                                onNonRenPyPageFinished()
-                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    onNonRenPyPageFinished()
+                                }
 
-                            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                                if (request?.isForMainFrame == true) {
-                                    bridge.reportConsoleMessage("CRASH", "WebView error ${error?.errorCode}: ${error?.description}")
+                                override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                                    if (request?.isForMainFrame == true) {
+                                        bridge.reportConsoleMessage("CRASH", "WebView error ${error?.errorCode}: ${error?.description}")
+                                    }
+                                }
+
+                                override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                                    onRendererProcessGone(detail?.didCrash() == true)
+                                    return true // Handled! Prevents Android from silently exiting back to Library!
                                 }
                             }
+                            onAttachWebView(this)
+                            loadUrl(launchUrl)
                         }
-                        onAttachWebView(this)
-                        loadUrl(launchUrl)
                     }
-                }
+                )
+            }
+        }
+
+        // Optional Battery Saver AMOLED Night Dim Layer (non-blocking touch pass-through!)
+        if (engineReady && perfProfile.batterySaverMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x33000000))
             )
         }
 
-        // 2. Virtual Touch Controls & Stealth Corner Triggers ONLY appear AFTER the engine renders its first frame!
+        // 2. Virtual Touch Controls (strictly gated behind engineReady)
         if (engineReady) {
             VirtualTouchOverlay(
                 layout = touchLayout,
@@ -955,94 +1263,116 @@ private fun GameRunnerHostScreen(
             )
         }
 
-        // STEALTH TRANSPARENT CORNER TRIGGERS (Only when game is live & playable!)
+        // 3. DEDICATED NON-OVERLAPPING SAFE-AREA HUD SLOTS (ZERO ICON COLLISION!)
         if (engineReady && !isEditingLayout && !drawerOpen) {
-            // 1. Subtle Top-Left Menu Handle + Optional Minimal FPS Counter
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .alpha(0.28f)
-                    .clip(CircleShape)
-                    .background(Color(0xCC000000))
-                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
-                    .clickable {
-                        drawerTab = 0
-                        drawerOpen = true
-                        onRefreshRpgState()
-                    }
-                    .padding(horizontal = 9.dp, vertical = 5.dp)
-            ) {
-                Icon(Icons.Rounded.Menu, contentDescription = "Menu", tint = Color.White, modifier = Modifier.size(14.dp))
-                if (perfProfile.showFpsHud) {
-                    Spacer(Modifier.width(5.dp))
-                    Text("${fps}fps", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
-                }
-            }
-
-            // 2. Stealth Transparent Corner CHEAT Trigger (whisper-subtle in user-selected corner!)
-            val cheatCornerAlignment = when (cheatProfile.stealthCornerPosition.uppercase()) {
-                "TOP_LEFT" -> Alignment.TopStart
-                "BOTTOM_RIGHT" -> Alignment.BottomEnd
-                "BOTTOM_LEFT" -> Alignment.BottomStart
-                else -> Alignment.TopEnd
-            }
-            val cheatAlpha = cheatProfile.stealthCornerOpacity.coerceIn(0.06f, 0.85f)
-
             Box(
-                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .align(cheatCornerAlignment)
-                    .padding(
-                        top = if (cheatProfile.stealthCornerPosition == "TOP_LEFT") 44.dp else 8.dp,
-                        start = 8.dp,
-                        end = 8.dp,
-                        bottom = 8.dp
-                    )
-                    .size(30.dp)
-                    .alpha(cheatAlpha)
-                    .clip(CircleShape)
-                    .background(Color(0xCC000000))
-                    .border(1.dp, if (cheatProfile.masterEnabled) WinPlayColors.StatusGold else Color.White.copy(alpha = 0.3f), CircleShape)
-                    .clickable {
-                        drawerTab = 1
-                        drawerOpen = true
-                        onRefreshRpgState()
-                    }
+                    .fillMaxSize()
+                    .displayCutoutPadding()
+                    .padding(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Bolt,
-                    contentDescription = "Stealth Cheat Trigger",
-                    tint = if (cheatProfile.masterEnabled) WinPlayColors.StatusGold else Color.White,
-                    modifier = Modifier.size(15.dp)
-                )
+                // SLOT A — TOP-LEFT: Pure Menu Trigger ONLY (never shares space with FPS!)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .size(34.dp)
+                        .alpha(0.38f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xD9000000))
+                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                        .clickable {
+                            drawerTab = 0
+                            drawerOpen = true
+                            onRefreshRpgState()
+                        }
+                ) {
+                    Icon(WinPlayIcons.MenuDeck, contentDescription = "Console Menu", tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+
+                // SLOT B — TOP-CENTER: Dedicated Telemetry Capsule ONLY (strictly separated from Menu & Cheats!)
+                if (perfProfile.showFpsHud || perfProfile.showExtendedTelemetry) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .alpha(0.36f)
+                            .clip(CircleShape)
+                            .background(Color(0xCC000000))
+                            .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(WinPlayIcons.TelemetryPulse, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(11.dp))
+                        val telemetryText = if (perfProfile.showExtendedTelemetry) {
+                            "${fps}fps • ${ramMb}MB • ${"%.1f".format(tempC)}°C"
+                        } else {
+                            "${fps} fps"
+                        }
+                        Text(telemetryText, color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
+                    }
+                }
+
+                // SLOT C — TOP-RIGHT / BOTTOM-RIGHT / BOTTOM-LEFT: Dedicated Stealth Cheat Trigger
+                // (Explicitly never uses Top-Left so it can NEVER collide with Slot A Menu!)
+                val cheatCornerAlignment = when (cheatProfile.stealthCornerPosition.uppercase()) {
+                    "BOTTOM_RIGHT" -> Alignment.BottomEnd
+                    "BOTTOM_LEFT" -> Alignment.BottomStart
+                    else -> Alignment.TopEnd
+                }
+                val cheatAlpha = cheatProfile.stealthCornerOpacity.coerceIn(0.06f, 0.85f)
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .align(cheatCornerAlignment)
+                        .size(34.dp)
+                        .alpha(cheatAlpha)
+                        .clip(CircleShape)
+                        .background(Color(0xD9000000))
+                        .border(1.dp, if (cheatProfile.masterEnabled) WinPlayColors.StatusGold else Color.White.copy(alpha = 0.30f), CircleShape)
+                        .clickable {
+                            drawerTab = 1
+                            drawerOpen = true
+                            onRefreshRpgState()
+                        }
+                ) {
+                    Icon(
+                        imageVector = WinPlayIcons.TrainerBolt,
+                        contentDescription = "Stealth Cheat Trigger",
+                        tint = if (cheatProfile.masterEnabled) WinPlayColors.StatusGold else Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
 
-        // 3. SINGLE Unified Pure-Black Boot Splash — overlays WebView until engineReady, then smoothly dissolves!
+        // 4. SINGLE Unified Pure-Black Boot Splash — smoothly dissolves on first rendered frame!
         AnimatedVisibility(
-            visible = !engineReady && loadError == null,
+            visible = !engineReady && activeCrash == null,
             enter = fadeIn(tween(150)),
-            exit = fadeOut(tween(280)),
+            exit = fadeOut(tween(260)),
             modifier = Modifier.fillMaxSize()
         ) {
             AmoledBootSplash(
                 game = game,
                 status = bootStatus,
+                modeTag = bootModeTag,
                 progress = bootProgress,
                 activeModCount = activeModCount,
                 cheatsArmed = cheatProfile.masterEnabled,
                 errorCount = consoleLogs.count { it.level == "ERROR" || it.level == "CRASH" },
+                stallDiagnosis = stallDiagnosis,
+                onAutoRecoverSafeMode = onAutoRecoverSafeMode,
                 onOpenLogs = {
-                    drawerTab = 3
+                    drawerTab = 4
                     drawerOpen = true
                 },
                 onCancel = onExit
             )
         }
 
-        // Pure Black AMOLED Slide-Out Console Tools & Live Cheat Drawer
+        // 5. Pure Black AMOLED 5-Tab In-Game Console Drawer
         AnimatedVisibility(
             visible = drawerOpen,
             enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(),
@@ -1058,9 +1388,13 @@ private fun GameRunnerHostScreen(
                     if (it == 1 || it == 2) onRefreshRpgState()
                 },
                 touchLayout = touchLayout,
+                perfProfile = perfProfile,
                 cheatProfile = cheatProfile,
                 rpgState = rpgState,
+                memoryScanHits = memoryScanHits,
                 consoleLogs = consoleLogs,
+                networkLogs = networkLogs,
+                selfHealEvents = selfHealEvents,
                 onClose = { drawerOpen = false },
                 onToggleTouchControls = { enabled ->
                     onTouchLayoutChanged(touchLayout.copy(enabled = enabled))
@@ -1074,8 +1408,11 @@ private fun GameRunnerHostScreen(
                     drawerOpen = false
                     showGamepadDialog = true
                 },
+                onUpdatePerfProfile = onUpdatePerfProfile,
                 onUpdateCheatProfile = onUpdateCheatProfile,
                 onTriggerCheatAction = onTriggerCheatAction,
+                onScanMemory = onScanMemory,
+                onToggleFreezePin = onToggleFreezePin,
                 onQuickSaveBackup = onQuickSaveBackup,
                 onCaptureScreenshot = onCaptureScreenshot,
                 onToggleSoftKeyboard = onToggleSoftKeyboard,
@@ -1114,15 +1451,22 @@ private fun AmoledInGameDrawer(
     selectedTab: Int,
     onSelectTab: (Int) -> Unit,
     touchLayout: WinPlayTouchLayout,
+    perfProfile: WinPlayPerformanceProfile,
     cheatProfile: WinPlayCheatProfile,
     rpgState: RpgMakerLiveState,
+    memoryScanHits: List<MemoryScanHit>,
     consoleLogs: List<RuntimeConsoleEntry>,
+    networkLogs: List<AssetTrafficEntry>,
+    selfHealEvents: List<SelfHealEvent>,
     onClose: () -> Unit,
     onToggleTouchControls: (Boolean) -> Unit,
     onOpenLayoutEditor: () -> Unit,
     onOpenGamepadMapper: () -> Unit,
+    onUpdatePerfProfile: (WinPlayPerformanceProfile) -> Unit,
     onUpdateCheatProfile: (WinPlayCheatProfile) -> Unit,
     onTriggerCheatAction: (String, Long) -> Unit,
+    onScanMemory: (String, String) -> Unit,
+    onToggleFreezePin: (String, String) -> Unit,
     onQuickSaveBackup: () -> Unit,
     onCaptureScreenshot: () -> Unit,
     onToggleSoftKeyboard: () -> Unit,
@@ -1136,9 +1480,10 @@ private fun AmoledInGameDrawer(
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .width(332.dp)
+            .width(344.dp)
             .background(WinPlayColors.AmoledBlack)
             .border(1.dp, WinPlayColors.HairlineBorder)
+            .displayCutoutPadding()
             .padding(12.dp)
     ) {
         Row(
@@ -1147,8 +1492,8 @@ private fun AmoledInGameDrawer(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(gameTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
-                Text("WinPlay Runtime • $activeModCount mod(s)", color = WinPlayColors.TextSecondary, fontSize = 10.5.sp)
+                Text(gameTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("WinPlay v3 • $activeModCount mod(s) • ${selfHealEvents.size} AI heal(s)", color = WinPlayColors.TextSecondary, fontSize = 10.sp)
             }
             IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -1161,22 +1506,31 @@ private fun AmoledInGameDrawer(
         ) {
             item { WinPlayFilterPill("Controls", selectedTab == 0, { onSelectTab(0) }) }
             item { WinPlayFilterPill("Cheats", selectedTab == 1, { onSelectTab(1) }, WinPlayColors.StatusGold) }
-            item { WinPlayFilterPill("RAM", selectedTab == 2, { onSelectTab(2) }, WinPlayColors.StatusGreen) }
-            item { WinPlayFilterPill("Logs (${consoleLogs.size})", selectedTab == 3, { onSelectTab(3) }, WinPlayColors.StatusRed) }
+            item { WinPlayFilterPill("Scanner", selectedTab == 2, { onSelectTab(2) }, WinPlayColors.StatusGreen) }
+            item { WinPlayFilterPill("Net (${networkLogs.size})", selectedTab == 3, { onSelectTab(3) }, WinPlayColors.AccentBlue) }
+            item { WinPlayFilterPill("AI & Logs (${consoleLogs.size})", selectedTab == 4, { onSelectTab(4) }, WinPlayColors.StatusRed) }
         }
 
         when (selectedTab) {
             0 -> {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                     item {
+                        // Quick Save State & Bookmark Strip
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            WinPlayPlasmaButton("Quick Save (F5)", { onQuickMacroKey("F5", 116) }, Modifier.weight(1f), Icons.Rounded.Save, PlasmaButtonStyle.EMERALD, compact = true)
+                            WinPlayPlasmaButton("Quick Load (F9)", { onQuickMacroKey("F9", 120) }, Modifier.weight(1f), Icons.Rounded.Refresh, PlasmaButtonStyle.GHOST, compact = true)
+                        }
+                    }
+                    item {
                         WinPlayGroupedCard {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
-                            ) {
-                                Text("On-Screen Buttons", color = Color.White, fontSize = 12.5.sp)
-                                WinPlayToggle(checked = touchLayout.enabled, onCheckedChange = onToggleTouchControls)
+                            DrawerToggleRow("On-Screen Buttons", touchLayout.enabled, onToggleTouchControls)
+                            WinPlayGroupDivider()
+                            DrawerToggleRow("Battery Saver (30 FPS + Dim)", perfProfile.batterySaverMode) {
+                                onUpdatePerfProfile(perfProfile.copy(batterySaverMode = it))
+                            }
+                            WinPlayGroupDivider()
+                            DrawerToggleRow("Extended RAM & Temp HUD", perfProfile.showExtendedTelemetry) {
+                                onUpdatePerfProfile(perfProfile.copy(showExtendedTelemetry = it))
                             }
                         }
                     }
@@ -1188,36 +1542,93 @@ private fun AmoledInGameDrawer(
                             WinPlayPlasmaButton("Keyboard", onToggleSoftKeyboard, Modifier.weight(1f), Icons.Rounded.Keyboard, PlasmaButtonStyle.GHOST, compact = true)
                         }
                     }
-                    item { WinPlayPlasmaButton("Backup Save ZIP", onQuickSaveBackup, Modifier.fillMaxWidth(), Icons.Rounded.Save, PlasmaButtonStyle.GHOST, compact = true) }
+                    item { WinPlayPlasmaButton("Mirror & Backup Save ZIP", onQuickSaveBackup, Modifier.fillMaxWidth(), WinPlayIcons.SaveVault, PlasmaButtonStyle.GHOST, compact = true) }
                     item {
                         Text("QUICK KEYS", color = WinPlayColors.TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(5.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            val macros = listOf("F5" to 116, "F9" to 120, "Esc" to 27, "Space" to 32, "Enter" to 13, "Ctrl" to 17)
+                            val macros = listOf("Esc" to 27, "Space" to 32, "Enter" to 13, "Ctrl" to 17, "Shift+O" to 79, "H" to 72)
                             items(macros) { (label, code) ->
                                 WinPlayFilterPill(label, false, { onQuickMacroKey(label, code) })
                             }
                         }
                     }
-                    item { WinPlayPlasmaButton("Reload Game", onReload, Modifier.fillMaxWidth(), Icons.Rounded.Refresh, PlasmaButtonStyle.GHOST, compact = true) }
+                    item { WinPlayPlasmaButton("Reload Game Engine", onReload, Modifier.fillMaxWidth(), Icons.Rounded.Refresh, PlasmaButtonStyle.GHOST, compact = true) }
                 }
                 HorizontalDivider(color = WinPlayColors.HairlineBorder, modifier = Modifier.padding(vertical = 8.dp))
                 WinPlayPlasmaButton("Exit to Library", onExit, Modifier.fillMaxWidth(), Icons.Rounded.ExitToApp, PlasmaButtonStyle.DANGER, compact = true)
             }
 
-            1 -> {
-                LiveCheatDrawerTab(cheatProfile, onUpdateCheatProfile, onTriggerCheatAction, Modifier.weight(1f))
-            }
+            1 -> LiveCheatDrawerTab(cheatProfile, onUpdateCheatProfile, onTriggerCheatAction, Modifier.weight(1f))
 
-            2 -> {
-                LiveInspectorDrawerTab(rpgState, onRefreshRpgState, onPatchRpgState, Modifier.weight(1f))
-            }
+            2 -> LiveScannerDrawerTab(
+                rpgState = rpgState,
+                scanHits = memoryScanHits,
+                pinnedVars = cheatProfile.pinnedFreezeVars,
+                onScan = onScanMemory,
+                onTogglePin = onToggleFreezePin,
+                onRefresh = onRefreshRpgState,
+                onPatch = onPatchRpgState,
+                modifier = Modifier.weight(1f)
+            )
 
             3 -> {
+                // Live Asset Network Waterfall Monitor (Feature #55)
                 Column(modifier = Modifier.weight(1f)) {
+                    Text("LIVE ASSET STREAM WATERFALL", color = WinPlayColors.AccentBlue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
+                    Spacer(Modifier.height(6.dp))
+                    LazyColumn(
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(WinPlayColors.SurfaceLow)
+                            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
+                            .padding(8.dp)
+                    ) {
+                        if (networkLogs.isEmpty()) {
+                            item { Text("No local HTTP requests logged yet.", color = WinPlayColors.TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
+                        }
+                        items(networkLogs.asReversed()) { req ->
+                            val statusColor = when {
+                                req.statusCode >= 400 -> WinPlayColors.StatusRed
+                                req.source == "RPA" -> WinPlayColors.StatusGreen
+                                req.source == "MOD" -> WinPlayColors.StatusGold
+                                else -> WinPlayColors.AccentBlue
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("${req.statusCode}", color = statusColor, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                Text("[${req.source}]", color = WinPlayColors.TextSecondary, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                                Text(req.path, color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text("${req.latencyMs}ms", color = WinPlayColors.TextMuted, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace)
+                            }
+                        }
+                    }
+                }
+            }
+
+            4 -> {
+                // WinPlay Self-Healing AI Feed + Console Tracebacks
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (selfHealEvents.isNotEmpty()) {
+                        WinPlayGroupedCard(title = "WinPlay AI Auto-Fixes (${selfHealEvents.size})") {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                selfHealEvents.takeLast(4).asReversed().forEach { ev ->
+                                    Column {
+                                        Text("${ev.category}: ${ev.issueDetected}", color = WinPlayColors.StatusGold, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                        Text("→ ${ev.fixApplied}", color = WinPlayColors.StatusGreen, fontSize = 10.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.BugReport, contentDescription = null, tint = WinPlayColors.StatusGold, modifier = Modifier.size(15.dp))
+                            Icon(WinPlayIcons.AiShield, contentDescription = null, tint = WinPlayColors.StatusGold, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Console & Tracebacks", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -1227,7 +1638,8 @@ private fun AmoledInGameDrawer(
                     }
                     LazyColumn(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(WinPlayColors.SurfaceLow)
                             .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
@@ -1253,6 +1665,18 @@ private fun AmoledInGameDrawer(
 }
 
 @Composable
+private fun DrawerToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp)
+    ) {
+        Text(label, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f).padding(end = 8.dp))
+        WinPlayToggle(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+@Composable
 private fun LiveCheatDrawerTab(
     cheat: WinPlayCheatProfile,
     onUpdate: (WinPlayCheatProfile) -> Unit,
@@ -1262,52 +1686,61 @@ private fun LiveCheatDrawerTab(
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier.fillMaxWidth()) {
         item {
             WinPlayGroupedCard {
-                DrawerCheatRow("Master Cheat Engine", "Activate live hooks", cheat.masterEnabled) {
-                    onUpdate(cheat.copy(masterEnabled = it))
-                }
+                DrawerCheatRow("Master Cheat Engine", "Activate live hooks", cheat.masterEnabled) { onUpdate(cheat.copy(masterEnabled = it)) }
                 WinPlayGroupDivider()
-                DrawerCheatRow("Money Cheat (\$${cheat.moneyAmount})", "Lock cash & currency", cheat.moneyCheat) {
-                    onUpdate(cheat.copy(masterEnabled = true, moneyCheat = it))
-                }
+                DrawerCheatRow("Money Cheat (\$${cheat.moneyAmount})", "Lock cash & currency", cheat.moneyCheat) { onUpdate(cheat.copy(masterEnabled = true, moneyCheat = it)) }
                 WinPlayGroupDivider()
-                DrawerCheatRow("Unlimited Life", "Infinite HP, MP & Energy", cheat.unlimitedLife) {
-                    onUpdate(cheat.copy(masterEnabled = true, unlimitedLife = it))
-                }
+                DrawerCheatRow("Unlimited Life", "Infinite HP & God Mode", cheat.unlimitedLife) { onUpdate(cheat.copy(masterEnabled = true, unlimitedLife = it)) }
                 WinPlayGroupDivider()
-                DrawerCheatRow("Unlimited Gold", "Lock gold at 9,999,999", cheat.unlimitedGold) {
-                    onUpdate(cheat.copy(masterEnabled = true, unlimitedGold = it))
-                }
+                DrawerCheatRow("Unlimited Gold", "Lock gold at 9,999,999", cheat.unlimitedGold) { onUpdate(cheat.copy(masterEnabled = true, unlimitedGold = it)) }
                 WinPlayGroupDivider()
-                DrawerCheatRow("1-Hit Kill", "9,999,999 damage to foes", cheat.oneHitKill) {
-                    onUpdate(cheat.copy(masterEnabled = true, oneHitKill = it))
-                }
+                DrawerCheatRow("Infinite Mana / MP / TP", "Full MP, Energy & 100 TP", cheat.infiniteMpTp) { onUpdate(cheat.copy(masterEnabled = true, infiniteMpTp = it)) }
                 WinPlayGroupDivider()
-                DrawerCheatRow("No Encounters", "Skip random map battles", cheat.noEncounters) {
-                    onUpdate(cheat.copy(masterEnabled = true, noEncounters = it))
-                }
+                DrawerCheatRow("Free Shopping", "Buy anything at zero cost", cheat.freeShopping) { onUpdate(cheat.copy(masterEnabled = true, freeShopping = it)) }
                 WinPlayGroupDivider()
-                DrawerCheatRow("Walk Through Walls", "Disable collision walls", cheat.walkThroughWalls) {
-                    onUpdate(cheat.copy(masterEnabled = true, walkThroughWalls = it))
-                }
+                DrawerCheatRow("Always Crit & Max Stats", "100% critical + stat boost", cheat.alwaysCritMaxStats) { onUpdate(cheat.copy(masterEnabled = true, alwaysCritMaxStats = it)) }
                 WinPlayGroupDivider()
-                DrawerCheatRow("Ren'Py Console & Skip", "Unlock dev console + skip", cheat.renpyDevConsole) {
-                    onUpdate(cheat.copy(masterEnabled = true, renpyDevConsole = it, renpyForceSkip = it))
-                }
+                DrawerCheatRow("1-Hit Kill", "9,999,999 instant damage", cheat.oneHitKill) { onUpdate(cheat.copy(masterEnabled = true, oneHitKill = it)) }
+                WinPlayGroupDivider()
+                DrawerCheatRow("No Encounters", "Skip random map battles", cheat.noEncounters) { onUpdate(cheat.copy(masterEnabled = true, noEncounters = it)) }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Walk Through Walls", "Disable map collision", cheat.walkThroughWalls) { onUpdate(cheat.copy(masterEnabled = true, walkThroughWalls = it)) }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Instant Escape Battle", "100% flee success", cheat.instantEscapeBattle) { onUpdate(cheat.copy(masterEnabled = true, instantEscapeBattle = it)) }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Ren'Py Console & Skip", "Unlock dev console + skip", cheat.renpyDevConsole) { onUpdate(cheat.copy(masterEnabled = true, renpyDevConsole = it, renpyForceSkip = it)) }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Ren'Py Unlock Gallery", "Unlock persistent CG flags", cheat.renpyUnlockGallery) { onUpdate(cheat.copy(masterEnabled = true, renpyUnlockGallery = it)) }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Ren'Py Force Rollback", "Allow dialogue rewind", cheat.renpyForceRollback) { onUpdate(cheat.copy(masterEnabled = true, renpyForceRollback = it)) }
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(1.0f, 2.0f, 3.0f, 4.0f).forEach { spd ->
-                    WinPlayFilterPill("${spd.toInt()}x", cheat.speedMultiplier == spd, {
-                        onUpdate(cheat.copy(masterEnabled = true, speedMultiplier = spd))
-                    }, WinPlayColors.StatusGold)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("SPEEDHACK & XP BOOST", color = WinPlayColors.TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1.0f, 2.0f, 3.0f, 4.0f).forEach { spd ->
+                        WinPlayFilterPill("${spd.toInt()}x Spd", cheat.speedMultiplier == spd, {
+                            onUpdate(cheat.copy(masterEnabled = true, speedMultiplier = spd))
+                        }, WinPlayColors.StatusGold)
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(1.0f, 2.0f, 5.0f, 10.0f).forEach { xp ->
+                        WinPlayFilterPill("${xp.toInt()}x XP", cheat.xpMultiplier == xp, {
+                            onUpdate(cheat.copy(masterEnabled = true, xpMultiplier = xp))
+                        }, WinPlayColors.AccentBlue)
+                    }
                 }
             }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                WinPlayPlasmaButton("Inject \$${cheat.moneyAmount} Now", { onTriggerAction("inject_money", cheat.moneyAmount) }, Modifier.fillMaxWidth(), Icons.Rounded.MonetizationOn, PlasmaButtonStyle.GOLD, compact = true)
-                WinPlayPlasmaButton("Full Party Heal", { onTriggerAction("heal_all", 0L) }, Modifier.fillMaxWidth(), Icons.Rounded.Favorite, PlasmaButtonStyle.EMERALD, compact = true)
+                WinPlayPlasmaButton("Inject \$${cheat.moneyAmount} Now", { onTriggerAction("inject_money", cheat.moneyAmount) }, Modifier.fillMaxWidth(), WinPlayIcons.MoneyVault, PlasmaButtonStyle.GOLD, compact = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    WinPlayPlasmaButton("Full Heal", { onTriggerAction("heal_all", 0L) }, Modifier.weight(1f), WinPlayIcons.HeartShield, PlasmaButtonStyle.EMERALD, compact = true)
+                    WinPlayPlasmaButton("Escape Fight", { onTriggerAction("escape_battle", 0L) }, Modifier.weight(1f), WinPlayIcons.EscapeDoor, PlasmaButtonStyle.GHOST, compact = true)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     WinPlayPlasmaButton("Max Lv 99", { onTriggerAction("max_level_all", 0L) }, Modifier.weight(1f), null, PlasmaButtonStyle.GHOST, compact = true)
                     WinPlayPlasmaButton("All Items x99", { onTriggerAction("unlock_all_items", 0L) }, Modifier.weight(1f), null, PlasmaButtonStyle.GHOST, compact = true)
@@ -1322,73 +1755,137 @@ private fun DrawerCheatRow(title: String, subtitle: String, checked: Boolean, on
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 12.5.sp)
-            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 10.sp)
+            Text(title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 9.5.sp)
         }
         WinPlayToggle(checked = checked, onCheckedChange = onChange, activeColor = WinPlayColors.StatusGold)
     }
 }
 
 @Composable
-private fun LiveInspectorDrawerTab(
+private fun LiveScannerDrawerTab(
     rpgState: RpgMakerLiveState,
+    scanHits: List<MemoryScanHit>,
+    pinnedVars: Map<String, String>,
+    onScan: (String, String) -> Unit,
+    onTogglePin: (String, String) -> Unit,
     onRefresh: () -> Unit,
     onPatch: (String, String, String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
+    var scanDraft by remember { mutableStateOf("") }
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Tune, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(15.dp))
+                Icon(WinPlayIcons.MemoryRadar, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (rpgState.detected) "${rpgState.engine} RAM" else "Variable Scanner", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (rpgState.detected) "${rpgState.engine} RAM Scanner" else "Live Memory Scanner", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
             IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Scan", tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(16.dp))
             }
         }
-        if (!rpgState.detected) {
-            Text("Start or load a save inside RPG Maker or Ren'Py, then tap Refresh to edit live variables.", color = WinPlayColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.padding(top = 6.dp))
-            return
+
+        // Exact / Increased / Decreased Live Value Search
+        OutlinedTextField(
+            value = scanDraft,
+            onValueChange = { scanDraft = it.filter { ch -> ch.isDigit() || ch == '-' }.take(12) },
+            placeholder = { Text("Exact value to scan (e.g. 500)...", color = WinPlayColors.TextMuted, fontSize = 11.sp) },
+            singleLine = true,
+            shape = RoundedCornerShape(10.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = WinPlayColors.StatusGreen,
+                unfocusedBorderColor = WinPlayColors.HairlineBorder,
+                focusedContainerColor = WinPlayColors.SurfaceLow,
+                unfocusedContainerColor = WinPlayColors.SurfaceLow
+            ),
+            modifier = Modifier.fillMaxWidth()
+        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            item { WinPlayFilterPill("Exact", false, { onScan("exact", scanDraft) }, WinPlayColors.StatusGreen) }
+            item { WinPlayFilterPill("Inc ↑", false, { onScan("increased", "") }, WinPlayColors.AccentBlue) }
+            item { WinPlayFilterPill("Dec ↓", false, { onScan("decreased", "") }, WinPlayColors.StatusGold) }
+            item { WinPlayFilterPill("List All", false, { onScan("reset", "") }) }
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.weight(1f)) {
-            if (rpgState.renpyNumericVars.isNotEmpty()) {
-                item { Text("REN'PY STORE", color = WinPlayColors.StatusGold, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
-                items(rpgState.renpyNumericVars.entries.toList()) { (k, v) ->
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+            if (scanHits.isNotEmpty()) {
+                item { Text("SCAN MATCHES (${scanHits.size})", color = WinPlayColors.StatusGreen, fontSize = 9.5.sp, fontWeight = FontWeight.Bold) }
+                items(scanHits) { hit ->
+                    val pinKey = if (hit.kind == "variable") "var:${hit.key}" else hit.key
+                    val isPinned = pinnedVars.containsKey(pinKey)
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(k, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(v, color = WinPlayColors.StatusGold, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
-                        WinPlayFilterPill("+10K", false, {
-                            val next = (v.toDoubleOrNull()?.toLong() ?: 0L) + 10_000L
-                            onPatch("renpy_var", k, next.toString())
+                        Text(hit.label, color = Color.White, fontSize = 10.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(hit.value, color = WinPlayColors.StatusGold, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, modifier = Modifier.padding(end = 4.dp))
+                        IconButton(onClick = { onTogglePin(pinKey, hit.value) }, modifier = Modifier.size(26.dp)) {
+                            Icon(Icons.Rounded.PushPin, contentDescription = "Freeze", tint = if (isPinned) WinPlayColors.StatusGold else WinPlayColors.TextMuted, modifier = Modifier.size(14.dp))
+                        }
+                        WinPlayFilterPill("+999", false, {
+                            val next = (hit.value.toDoubleOrNull()?.toLong() ?: 0L) + 999L
+                            onPatch(hit.kind, hit.key, next.toString())
                         }, WinPlayColors.StatusGold)
                     }
                 }
             }
-            if (rpgState.switches.isNotEmpty()) {
-                item { Text("SWITCHES", color = WinPlayColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
-                items(rpgState.switches.entries.toList()) { (label, value) ->
-                    val id = label.substringBefore(':').filter { it.isDigit() }
+
+            if (rpgState.renpyAffectionVars.isNotEmpty()) {
+                item { Text("REN'PY AFFECTION & RELATIONSHIPS", color = WinPlayColors.StatusGold, fontSize = 9.5.sp, fontWeight = FontWeight.Bold) }
+                items(rpgState.renpyAffectionVars.entries.toList()) { (k, v) ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(label, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                        WinPlayToggle(checked = value, onCheckedChange = { next -> if (id.isNotBlank()) onPatch("switch", id, next.toString()) }, activeColor = WinPlayColors.StatusGreen)
+                        Text(k, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                        Text(v, color = WinPlayColors.StatusGreen, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
+                        WinPlayFilterPill("+10", false, {
+                            val next = (v.toDoubleOrNull()?.toLong() ?: 0L) + 10L
+                            onPatch("renpy_var", k, next.toString())
+                        }, WinPlayColors.StatusGreen)
                     }
                 }
             }
-            if (rpgState.variables.isNotEmpty()) {
-                item { Text("VARIABLES", color = WinPlayColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
-                items(rpgState.variables.entries.toList()) { (label, value) ->
+
+            if (rpgState.renpyLabels.isNotEmpty()) {
+                item { Text("REN'PY SCENE / LABEL JUMPER", color = WinPlayColors.AccentBlue, fontSize = 9.5.sp, fontWeight = FontWeight.Bold) }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(rpgState.renpyLabels.take(25)) { lbl ->
+                            WinPlayFilterPill(lbl, false, { onPatch("renpy_jump", lbl, "") }, WinPlayColors.AccentBlue)
+                        }
+                    }
+                }
+            }
+
+            if (rpgState.rpgItems.isNotEmpty()) {
+                item { Text("RPG MAKER ITEM SPAWNER (+10)", color = WinPlayColors.StatusGold, fontSize = 9.5.sp, fontWeight = FontWeight.Bold) }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(rpgState.rpgItems.entries.toList().take(30)) { (id, name) ->
+                            WinPlayFilterPill(name.take(16), false, { onPatch("give_item", id, "10") }, WinPlayColors.StatusGold)
+                        }
+                    }
+                }
+            }
+
+            if (rpgState.rpgMaps.isNotEmpty()) {
+                item { Text("RPG MAKER MAP TELEPORTER", color = WinPlayColors.AccentBlue, fontSize = 9.5.sp, fontWeight = FontWeight.Bold) }
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(rpgState.rpgMaps.entries.toList().take(25)) { (id, name) ->
+                            WinPlayFilterPill("#$id ${name.take(12)}", false, { onPatch("teleport", id, "") }, WinPlayColors.AccentBlue)
+                        }
+                    }
+                }
+            }
+
+            if (rpgState.switches.isNotEmpty()) {
+                item { Text("SWITCHES", color = WinPlayColors.TextSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold) }
+                items(rpgState.switches.entries.toList().take(30)) { (label, value) ->
                     val id = label.substringBefore(':').filter { it.isDigit() }
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text(label, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(value, color = WinPlayColors.StatusGold, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
-                        WinPlayFilterPill("+100", false, {
-                            val next = (value.toIntOrNull() ?: 0) + 100
-                            if (id.isNotBlank()) onPatch("variable", id, next.toString())
-                        })
+                        Text(label, color = Color.White, fontSize = 10.5.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                        WinPlayToggle(checked = value, onCheckedChange = { next -> if (id.isNotBlank()) onPatch("switch", id, next.toString()) }, activeColor = WinPlayColors.StatusGreen)
                     }
                 }
             }

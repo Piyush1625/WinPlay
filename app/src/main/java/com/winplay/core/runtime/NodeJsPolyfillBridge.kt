@@ -19,7 +19,20 @@ data class RpgMakerLiveState(
     val partyNames: List<String> = emptyList(),
     val switches: Map<String, Boolean> = emptyMap(),
     val variables: Map<String, String> = emptyMap(),
-    val renpyNumericVars: Map<String, String> = emptyMap()
+    val renpyNumericVars: Map<String, String> = emptyMap(),
+    val renpyAffectionVars: Map<String, String> = emptyMap(),
+    val renpyLabels: List<String> = emptyList(),
+    val rpgItems: Map<String, String> = emptyMap(),
+    val rpgMaps: Map<String, String> = emptyMap()
+)
+
+@Serializable
+data class MemoryScanHit(
+    val engine: String,
+    val kind: String, // "renpy_var", "variable", "twine_var", "gold"
+    val key: String,
+    val label: String,
+    val value: String
 )
 
 data class RuntimeConsoleEntry(
@@ -29,8 +42,9 @@ data class RuntimeConsoleEntry(
 )
 
 /**
- * Synchronous `@JavascriptInterface` Bridge, `nw.js` / Node.js Polyfill,
- * AND Universal Live Cheat Engine (RPG Maker MV/MZ + Ren'Py WASM + Twine/Tyrano/HTML5).
+ * Synchronous `@JavascriptInterface` Bridge, Self-Healing Runtime Shim,
+ * Universal 15-Cheat Trainer, Cheat-Engine Live Memory Scanner, Freeze Lock,
+ * Ren'Py Label/Affection/IDBFS Save Bridge, RPG Maker Item/Map Spawner, & nw.js Polyfill (v3.0).
  */
 class NodeJsPolyfillBridge(
     private val vfs: ModOverlayVfs,
@@ -41,7 +55,9 @@ class NodeJsPolyfillBridge(
     private val onRpgStateSnapshot: (RpgMakerLiveState) -> Unit = {},
     private val onBootProgress: (Float, String) -> Unit = { _, _ -> },
     private val onEngineReady: () -> Unit = {},
-    private val onBootError: (String) -> Unit = {}
+    private val onBootError: (String) -> Unit = {},
+    private val onSelfHealFromJs: (String, String, String) -> Unit = { _, _, _ -> },
+    private val onMemoryScanResults: (List<MemoryScanHit>) -> Unit = {}
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val vfsWriteOverlayDir = File(saveDir, "_vfs_writes")
@@ -196,6 +212,20 @@ class NodeJsPolyfillBridge(
         return """{"exists":${file != null || isDir},"isDir":$isDir,"size":$size,"mtimeMs":$mtime}"""
     }
 
+    /**
+     * Mirrors Ren'Py IDBFS saves or Flash `.sol` saves straight into WinPlay's real disk `saveDir`
+     * so Save Vault backups & Cloud Sync capture them cleanly!
+     */
+    @JavascriptInterface
+    fun mirrorExternalSaveBase64(relFileName: String, base64Data: String): Boolean = runCatching {
+        val clean = ModOverlayVfs.normalizeRelativePath(relFileName) ?: return false
+        if (clean.isEmpty()) return false
+        val out = File(saveDir, clean)
+        out.parentFile?.mkdirs()
+        out.writeBytes(Base64.decode(base64Data, Base64.DEFAULT))
+        true
+    }.getOrDefault(false)
+
     @JavascriptInterface
     fun reportConsoleMessage(level: String, message: String) {
         onConsoleLog(RuntimeConsoleEntry(level = level, message = message.take(4096)))
@@ -212,6 +242,19 @@ class NodeJsPolyfillBridge(
             val state = json.decodeFromString(RpgMakerLiveState.serializer(), stateJson)
             onRpgStateSnapshot(state)
         }
+    }
+
+    @JavascriptInterface
+    fun reportMemoryScanJson(hitsJson: String) {
+        runCatching {
+            val list = json.decodeFromString(kotlinx.serialization.builtins.ListSerializer(MemoryScanHit.serializer()), hitsJson)
+            onMemoryScanResults(list)
+        }
+    }
+
+    @JavascriptInterface
+    fun reportSelfHeal(category: String, issue: String, fix: String) {
+        onSelfHealFromJs(category.take(60), issue.take(180), fix.take(180))
     }
 
     @JavascriptInterface
@@ -232,16 +275,6 @@ class NodeJsPolyfillBridge(
     companion object {
         const val JS_BRIDGE_NAME = "WinPlayNativeFs"
 
-        /**
-         * Builds `/__winplay/shim.js`, combining:
-         * 1. Live Console & Error Telemetry Capture
-         * 2. Real-time FPS Counter
-         * 3. Canvas 2D Fallback Override
-         * 4. Legacy KeyboardEvent.keyCode + RPG Maker Input Sync
-         * 5. Universal Live Cheat Engine (Money, Unlimited Life, Unlimited Gold, 1-Hit Kill,
-         *    No Encounters, Walk Through Walls, 1x–4x Speedhack, Max Level/Items, & Ren'Py Store Injector)
-         * 6. Synchronous `nw.js` + Node `fs`/`path`/`os`/`process`/`Buffer` Polyfill
-         */
         fun buildInjectedShimJs(
             perfProfile: WinPlayPerformanceProfile,
             initialCheats: WinPlayCheatProfile = WinPlayCheatProfile(),
@@ -249,6 +282,9 @@ class NodeJsPolyfillBridge(
         ): String {
             val enableNw = perfProfile.enableNwJsPolyfill && injectNodeNwPolyfill
             val forceCanvas2d = perfProfile.rendererBackend == "CANVAS_2D"
+            val effectiveFpsCap = if (perfProfile.batterySaverMode) 30 else perfProfile.targetFpsCap.coerceIn(0, 120)
+            val resScale = perfProfile.resolutionScale.coerceIn(0.5f, 1.0f)
+            val videoFallback = perfProfile.videoFallbackShim
             val initialCheatJson = WinPlayJson.encodeToString(WinPlayCheatProfile.serializer(), initialCheats)
             return """
                 (function() {
@@ -278,7 +314,76 @@ class NodeJsPolyfillBridge(
                     sendLog('CRASH', ['UnhandledPromiseRejection:', ev.reason]);
                   });
 
-                  // 2. Real-time FPS Counter
+                  // 1b. Resolution Scaling (GPU Battery & OOM Optimizer)
+                  const targetResScale = $resScale;
+                  if (targetResScale < 0.99) {
+                    try {
+                      const baseDpr = window.devicePixelRatio || 1;
+                      const scaledDpr = Math.max(0.5, baseDpr * targetResScale);
+                      Object.defineProperty(window, 'devicePixelRatio', { get: () => scaledDpr, configurable: true });
+                    } catch (_) {}
+                  }
+
+                  // 1c. WebAudio Auto-Unlock + Background Pause/Resume Self-Healer
+                  const trackedAudioCtxs = [];
+                  const OrigAudioCtx = window.AudioContext || window.webkitAudioContext;
+                  if (OrigAudioCtx) {
+                    const WrappedAudioCtx = function() {
+                      const ctx = new OrigAudioCtx(...arguments);
+                      trackedAudioCtxs.push(ctx);
+                      return ctx;
+                    };
+                    WrappedAudioCtx.prototype = OrigAudioCtx.prototype;
+                    window.AudioContext = WrappedAudioCtx;
+                    if (window.webkitAudioContext) window.webkitAudioContext = WrappedAudioCtx;
+                  }
+                  function unlockAllAudio() {
+                    trackedAudioCtxs.forEach(c => { if (c && c.state === 'suspended') { try { c.resume(); } catch (_) {} } });
+                  }
+                  window.addEventListener('pointerdown', unlockAllAudio, { passive: true });
+                  window.addEventListener('touchstart', unlockAllAudio, { passive: true });
+                  window.__winplaySetAudioPaused = function(paused) {
+                    trackedAudioCtxs.forEach(c => {
+                      if (!c) return;
+                      try { if (paused && c.state === 'running') c.suspend(); else if (!paused && c.state === 'suspended') c.resume(); } catch (_) {}
+                    });
+                  };
+
+                  // 1d. Video Codec Fallback Self-Healer (prevents black-screen hang on unsupported PC .ogv/.avi/.wmv)
+                  if ($videoFallback) {
+                    document.addEventListener('error', function(ev) {
+                      const el = ev.target;
+                      if (el && el.tagName === 'VIDEO') {
+                        try {
+                          if (nativeFs && nativeFs.reportSelfHeal) {
+                            nativeFs.reportSelfHeal('Video Codec', 'Unsupported PC video format: ' + (el.currentSrc || el.src || 'video'), 'Auto-skipped video cleanly to prevent black screen');
+                          }
+                          el.dispatchEvent(new Event('ended'));
+                        } catch (_) {}
+                      }
+                    }, true);
+                  }
+
+                  // 2. Real-time FPS Counter & Optional 60/30 FPS Frame Pacer (Fixes 120Hz double-speed!)
+                  window.__winplayFpsCap = $effectiveFpsCap;
+                  const origRaf = window.requestAnimationFrame.bind(window);
+                  let lastPacedFrame = 0;
+                  if (window.__winplayFpsCap > 0 && window.__winplayFpsCap < 110) {
+                    window.requestAnimationFrame = function(cb) {
+                      return origRaf(function step(ts) {
+                        const cap = window.__winplayFpsCap;
+                        if (cap > 0) {
+                          const minDelta = 1000 / cap - 1.5;
+                          if (ts - lastPacedFrame < minDelta) {
+                            origRaf(step);
+                            return;
+                          }
+                        }
+                        lastPacedFrame = ts;
+                        cb(ts);
+                      });
+                    };
+                  }
                   (function startFpsLoop() {
                     let frames = 0;
                     let last = performance.now();
@@ -290,16 +395,39 @@ class NodeJsPolyfillBridge(
                         frames = 0;
                         last = now;
                       }
-                      requestAnimationFrame(tick);
+                      origRaf(tick);
                     }
-                    requestAnimationFrame(tick);
+                    origRaf(tick);
                   })();
 
-                  // 2b. Unified Boot Progress & Engine Readiness Monitor (eliminates double loading screens)
+                  // 2b. Unified Boot Progress, Ren'Py DOM Cleanup & Emscripten FS.mkdirTree Self-Healer
                   (function startUnifiedBootBridge() {
                     let bootFinished = false;
                     let bootErrored = false;
                     let lastProgressSent = -1;
+
+                    function stripRenPyClutter() {
+                      const ctx = document.getElementById('ContextContainer');
+                      if (ctx && ctx.parentNode) ctx.parentNode.removeChild(ctx);
+                      const pre = document.getElementById('presplash');
+                      if (pre) pre.style.display = 'none';
+                    }
+
+                    function patchEmscriptenFsMkdir() {
+                      if (window.FS && window.FS.writeFile && !window.FS.__wpSafeWrite) {
+                        const origWrite = window.FS.writeFile;
+                        window.FS.writeFile = function(path, data, opts) {
+                          try {
+                            const slash = String(path).lastIndexOf('/');
+                            if (slash > 0 && window.FS.mkdirTree) {
+                              window.FS.mkdirTree(String(path).slice(0, slash));
+                            }
+                          } catch (_) {}
+                          return origWrite.call(this, path, data, opts);
+                        };
+                        window.FS.__wpSafeWrite = true;
+                      }
+                    }
 
                     function notifyProgress(frac, label) {
                       if (bootFinished || !nativeFs || !nativeFs.reportBootProgress) return;
@@ -313,6 +441,7 @@ class NodeJsPolyfillBridge(
                     function notifyReady() {
                       if (bootFinished) return;
                       bootFinished = true;
+                      stripRenPyClutter();
                       if (bootPollTimer) { clearInterval(bootPollTimer); bootPollTimer = null; }
                       try {
                         if (nativeFs && nativeFs.reportEngineReady) nativeFs.reportEngineReady();
@@ -329,6 +458,8 @@ class NodeJsPolyfillBridge(
                     }
 
                     function tryHookRenPy() {
+                      stripRenPyClutter();
+                      patchEmscriptenFsMkdir();
                       if (typeof window.presplashEnd === 'function' && !window.presplashEnd.__wpWrapped) {
                         const origEnd = window.presplashEnd;
                         window.presplashEnd = function() {
@@ -349,7 +480,7 @@ class NodeJsPolyfillBridge(
                               if (ratio >= 0.995) {
                                 notifyProgress(0.94, "Starting Ren'Py Python runtime...");
                               } else {
-                                notifyProgress(0.45 + ratio * 0.45, "Loading game data (" + Math.round(ratio * 100) + "%)...");
+                                notifyProgress(0.45 + ratio * 0.45, "Loading game core (" + Math.round(ratio * 100) + "%)...");
                               }
                             } else {
                               notifyProgress(ratio * 0.45, "Loading Ren'Py engine (" + Math.round(ratio * 100) + "%)...");
@@ -376,14 +507,12 @@ class NodeJsPolyfillBridge(
                         return;
                       }
 
-                      // RPG Maker MV / MZ: reveal as soon as SceneManager has booted its first scene
                       if (window.SceneManager && window.SceneManager._scene) {
                         notifyProgress(1.0, 'Engine ready');
                         notifyReady();
                         return;
                       }
 
-                      // Standard HTML5 / Twine / Tyrano / WebGL pages
                       if (document.readyState === 'complete') {
                         nonRenPyTicks++;
                         if (nonRenPyTicks >= 3) {
@@ -395,6 +524,38 @@ class NodeJsPolyfillBridge(
 
                     document.addEventListener('DOMContentLoaded', tryHookRenPy);
                   })();
+
+                  // 2c. Ren'Py IDBFS -> Real Disk Save Mirror (for WinPlay Save Vault & Cloud Sync!)
+                  window.__winplayMirrorRenPySaves = function() {
+                    try {
+                      if (!window.FS || !nativeFs || !nativeFs.mirrorExternalSaveBase64) return 0;
+                      let count = 0;
+                      function walk(dir, prefix) {
+                        let entries = [];
+                        try { entries = window.FS.readdir(dir); } catch (_) { return; }
+                        for (const nm of entries) {
+                          if (nm === '.' || nm === '..') continue;
+                          const full = dir + '/' + nm;
+                          try {
+                            const st = window.FS.stat(full);
+                            if (window.FS.isDir(st.mode)) {
+                              walk(full, prefix ? (prefix + '/' + nm) : nm);
+                            } else if (nm.endsWith('.save') || nm === 'persistent' || nm.endsWith('.json')) {
+                              const data = window.FS.readFile(full);
+                              let bin = '';
+                              for (let i = 0; i < data.length; i += 0x8000) {
+                                bin += String.fromCharCode.apply(null, data.subarray(i, i + 0x8000));
+                              }
+                              nativeFs.mirrorExternalSaveBase64('renpy_idbfs/' + (prefix ? prefix + '/' : '') + nm, btoa(bin));
+                              count++;
+                            }
+                          } catch (_) {}
+                        }
+                      }
+                      walk('/home/web_user/.renpy', '');
+                      return count;
+                    } catch (_) { return 0; }
+                  };
 
                   // 3. Optional Canvas 2D Fallback
                   if ($forceCanvas2d) {
@@ -433,10 +594,11 @@ class NodeJsPolyfillBridge(
                     } catch (e) {}
                   };
 
-                  // 5. UNIVERSAL LIVE CHEAT ENGINE (RPG Maker MV/MZ + Ren'Py WASM + Twine/Tyrano/HTML5)
+                  // 5. UNIVERSAL 15-CHEAT LIVE TRAINER + MEMORY SCANNER + FREEZE LOCKS
                   window.__winplayCheats = $initialCheatJson;
                   let hooksInstalled = false;
                   let renpyBusy = false;
+                  let lastScanMap = null;
 
                   function installEngineHooks() {
                     if (hooksInstalled) return;
@@ -454,6 +616,44 @@ class NodeJsPolyfillBridge(
                         return origGainHp.call(this, value);
                       };
                       hooksInstalled = true;
+                    }
+                    if (window.Game_Actor && window.Game_Actor.prototype && window.Game_Actor.prototype.gainExp && !window.Game_Actor.prototype.__wpXpHook) {
+                      const origGainExp = window.Game_Actor.prototype.gainExp;
+                      window.Game_Actor.prototype.__wpXpHook = true;
+                      window.Game_Actor.prototype.gainExp = function(exp) {
+                        const c = window.__winplayCheats || {};
+                        const mult = (c.masterEnabled && c.xpMultiplier && c.xpMultiplier > 1.05) ? Number(c.xpMultiplier) : 1;
+                        return origGainExp.call(this, Math.round(exp * mult));
+                      };
+                    }
+                    if (window.Game_Party && window.Game_Party.prototype && window.Game_Party.prototype.loseGold && !window.Game_Party.prototype.__wpFreeShop) {
+                      const origLoseGold = window.Game_Party.prototype.loseGold;
+                      window.Game_Party.prototype.__wpFreeShop = true;
+                      window.Game_Party.prototype.loseGold = function(amount) {
+                        const c = window.__winplayCheats || {};
+                        if (c.masterEnabled && (c.freeShopping || c.unlimitedGold)) return;
+                        return origLoseGold.call(this, amount);
+                      };
+                    }
+                    if (window.Game_Action && window.Game_Action.prototype && window.Game_Action.prototype.itemCri && !window.Game_Action.prototype.__wpCritHook) {
+                      const origCri = window.Game_Action.prototype.itemCri;
+                      window.Game_Action.prototype.__wpCritHook = true;
+                      window.Game_Action.prototype.itemCri = function(target) {
+                        const c = window.__winplayCheats || {};
+                        if (c.masterEnabled && c.alwaysCritMaxStats && this.subject && this.subject().isActor && this.subject().isActor()) return 1.0;
+                        return origCri.call(this, target);
+                      };
+                    }
+                    if (window.BattleManager && window.BattleManager.processEscape && !window.BattleManager.__wpEscapeHook) {
+                      const origEsc = window.BattleManager.processEscape.bind(window.BattleManager);
+                      window.BattleManager.__wpEscapeHook = true;
+                      window.BattleManager.processEscape = function() {
+                        const c = window.__winplayCheats || {};
+                        if (c.masterEnabled && c.instantEscapeBattle) {
+                          window.BattleManager._escapeRatio = 1.0;
+                        }
+                        return origEsc();
+                      };
                     }
                     if (window.Game_Player && window.Game_Player.prototype && window.Game_Player.prototype.executeEncounter) {
                       const origEnc = window.Game_Player.prototype.executeEncounter;
@@ -488,6 +688,18 @@ class NodeJsPolyfillBridge(
                       lines.push("config.allow_skipping = True");
                       lines.push("_preferences.skip_unseen = True");
                     }
+                    if (c.renpyForceRollback) {
+                      lines.push("config.rollback_enabled = True");
+                      lines.push("config.hard_rollback_limit = 256");
+                    }
+                    if (c.renpyUnlockGallery) {
+                      lines.push(
+                        "for _k in list(persistent.__dict__.keys()):\n" +
+                        "  _lk = _k.lower()\n" +
+                        "  if any(_w in _lk for _w in ('unlock','gallery','cg','scene','ending','seen')):\n" +
+                        "    if isinstance(persistent.__dict__[_k], bool): persistent.__dict__[_k] = True"
+                      );
+                    }
                     const moneyTarget = c.unlimitedGold ? 9999999 : (c.moneyCheat ? (Number(c.moneyAmount) || 999999) : null);
                     if (moneyTarget !== null) {
                       lines.push(
@@ -499,15 +711,33 @@ class NodeJsPolyfillBridge(
                         "      renpy.store.__dict__[_k] = " + moneyTarget
                       );
                     }
-                    if (c.unlimitedLife) {
+                    if (c.unlimitedLife || c.infiniteMpTp) {
                       lines.push(
                         "for _k in list(renpy.store.__dict__.keys()):\n" +
                         "  _lk = _k.lower()\n" +
-                        "  if any(_w in _lk for _w in ('hp','health','life','lives','energy','stamina','mana','mp')):\n" +
+                        "  if any(_w in _lk for _w in ('hp','health','life','lives','energy','stamina','mana','mp','ap')):\n" +
                         "    _v = renpy.store.__dict__[_k]\n" +
                         "    if isinstance(_v, (int, float)) and not isinstance(_v, bool) and _v < 999:\n" +
                         "      renpy.store.__dict__[_k] = 999"
                       );
+                    }
+                    if (c.alwaysCritMaxStats) {
+                      lines.push(
+                        "for _k in list(renpy.store.__dict__.keys()):\n" +
+                        "  _lk = _k.lower()\n" +
+                        "  if any(_w in _lk for _w in ('str','atk','def','agi','int','charisma','charm','luck','skill','level')):\n" +
+                        "    _v = renpy.store.__dict__[_k]\n" +
+                        "    if isinstance(_v, (int, float)) and not isinstance(_v, bool) and _v < 99:\n" +
+                        "      renpy.store.__dict__[_k] = 99"
+                      );
+                    }
+                    // Freeze-Lock Manager for Ren'Py variables!
+                    const pins = c.pinnedFreezeVars || {};
+                    for (const pk of Object.keys(pins)) {
+                      if (/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(pk)) {
+                        const num = Number(pins[pk]);
+                        if (!isNaN(num)) lines.push("if '" + pk + "' in renpy.store.__dict__: renpy.store.__dict__['" + pk + "'] = " + num);
+                      }
                     }
                     if (lines.length === 0) return;
                     renpyBusy = true;
@@ -517,19 +747,20 @@ class NodeJsPolyfillBridge(
                   }
 
                   function applyCheatsToWebEngines(c) {
-                    // Twine SugarCube & TyranoBuilder state variable patching
                     const stores = [];
                     try { if (window.SugarCube && window.SugarCube.State && window.SugarCube.State.variables) stores.push(window.SugarCube.State.variables); } catch (_) {}
                     try { if (window.TYRANO && window.TYRANO.kag && window.TYRANO.kag.stat && window.TYRANO.kag.stat.f) stores.push(window.TYRANO.kag.stat.f); } catch (_) {}
                     const moneyTarget = c.unlimitedGold ? 9999999 : (c.moneyCheat ? (Number(c.moneyAmount) || 999999) : null);
+                    const pins = c.pinnedFreezeVars || {};
                     for (const st of stores) {
                       for (const k of Object.keys(st)) {
+                        if (pins[k] !== undefined && !isNaN(Number(pins[k]))) { st[k] = Number(pins[k]); continue; }
                         const lk = k.toLowerCase();
                         if (typeof st[k] !== 'number') continue;
                         if (moneyTarget !== null && /(money|gold|cash|coin|credit|dollar|gem)/.test(lk) && st[k] < moneyTarget) {
                           st[k] = moneyTarget;
                         }
-                        if (c.unlimitedLife && /(hp|health|life|lives|energy|stamina)/.test(lk) && st[k] < 999) {
+                        if ((c.unlimitedLife || c.infiniteMpTp) && /(hp|health|life|lives|energy|stamina|mana|mp)/.test(lk) && st[k] < 999) {
                           st[k] = 999;
                         }
                       }
@@ -542,25 +773,32 @@ class NodeJsPolyfillBridge(
                       const c = window.__winplayCheats || {};
                       if (!c.masterEnabled) return;
 
-                      // RPG Maker MV/MZ Live Enforcement
                       if (window.${'$'}gameParty) {
                         if (c.unlimitedGold && window.${'$'}gameParty._gold < 9999999) {
                           window.${'$'}gameParty._gold = 9999999;
                         } else if (c.moneyCheat && window.${'$'}gameParty._gold < (Number(c.moneyAmount) || 999999)) {
                           window.${'$'}gameParty._gold = Number(c.moneyAmount) || 999999;
                         }
-                        if (c.unlimitedLife && window.${'$'}gameParty.members) {
+                        if ((c.unlimitedLife || c.infiniteMpTp) && window.${'$'}gameParty.members) {
                           window.${'$'}gameParty.members().forEach(a => {
-                            if (a && a.mhp && a.hp < a.mhp) a.setHp(a.mhp);
-                            if (a && a.mmp && a.mp < a.mmp) a.setMp(a.mmp);
-                            if (a && a.setTp) a.setTp(100);
+                            if (c.unlimitedLife && a && a.mhp && a.hp < a.mhp) a.setHp(a.mhp);
+                            if ((c.unlimitedLife || c.infiniteMpTp) && a && a.mmp && a.mp < a.mmp) a.setMp(a.mmp);
+                            if ((c.unlimitedLife || c.infiniteMpTp) && a && a.setTp) a.setTp(100);
                           });
                         }
                       }
-                      if (window.${'$'}gamePlayer) {
-                        if (c.walkThroughWalls) window.${'$'}gamePlayer._through = true;
+                      if (window.${'$'}gamePlayer && c.walkThroughWalls) {
+                        window.${'$'}gamePlayer._through = true;
                       }
-
+                      if (window.${'$'}gameVariables && c.pinnedFreezeVars) {
+                        for (const k of Object.keys(c.pinnedFreezeVars)) {
+                          if (k.startsWith('var:')) {
+                            const id = Number(k.slice(4));
+                            const num = Number(c.pinnedFreezeVars[k]);
+                            if (!isNaN(id) && !isNaN(num)) window.${'$'}gameVariables.setValue(id, num);
+                          }
+                        }
+                      }
                       applyCheatsToWebEngines(c);
                     } catch (_) {}
                   }
@@ -602,7 +840,7 @@ class NodeJsPolyfillBridge(
                         if (window.${'$'}gameParty && window.${'$'}gameParty.members) {
                           window.${'$'}gameParty.members().forEach(a => { if (a.recoverAll) a.recoverAll(); });
                         }
-                        applyCheatsToRenPy({ unlimitedLife: true });
+                        applyCheatsToRenPy({ unlimitedLife: true, infiniteMpTp: true });
                       } else if (action === 'max_level_all') {
                         if (window.${'$'}gameParty && window.${'$'}gameParty.members) {
                           window.${'$'}gameParty.members().forEach(a => {
@@ -614,6 +852,10 @@ class NodeJsPolyfillBridge(
                         if (window.${'$'}gameParty && window.${'$'}dataItems) {
                           window.${'$'}dataItems.forEach(it => { if (it && it.id) window.${'$'}gameParty.gainItem(it, 99); });
                         }
+                      } else if (action === 'escape_battle') {
+                        if (window.BattleManager && window.BattleManager.processAbort) window.BattleManager.processAbort();
+                      } else if (action === 'unlock_gallery') {
+                        applyCheatsToRenPy({ renpyUnlockGallery: true });
                       }
                       window.__winplayGetRpgState();
                       return true;
@@ -623,7 +865,56 @@ class NodeJsPolyfillBridge(
                     }
                   };
 
-                  // 6. RPG Maker MV/MZ + Ren'Py Store Live Variable Inspector
+                  // 5b. Live Cheat Engine Value Scanner (Exact / Increased / Decreased / Reset)
+                  window.__winplayScanMemory = function(mode, targetStr) {
+                    const target = Number(targetStr);
+                    function emit(currentMap) {
+                      const hits = [];
+                      for (const key of Object.keys(currentMap)) {
+                        const item = currentMap[key];
+                        const prev = lastScanMap ? lastScanMap[key] : null;
+                        let match = false;
+                        if (mode === 'reset' || mode === 'all') match = true;
+                        else if (mode === 'exact') match = !isNaN(target) && Number(item.value) === target;
+                        else if (mode === 'increased') match = prev !== null && prev !== undefined && Number(item.value) > Number(prev.value);
+                        else if (mode === 'decreased') match = prev !== null && prev !== undefined && Number(item.value) < Number(prev.value);
+                        if (match) hits.push(item);
+                      }
+                      lastScanMap = currentMap;
+                      const out = JSON.stringify(hits.slice(0, 60));
+                      if (nativeFs && nativeFs.reportMemoryScanJson) nativeFs.reportMemoryScanJson(out);
+                    }
+                    try {
+                      if (window.${'$'}gameParty && window.${'$'}gameVariables) {
+                        const map = {};
+                        map['gold'] = { engine: 'RPGMaker', kind: 'gold', key: '0', label: 'Party Gold', value: String(window.${'$'}gameParty._gold || 0) };
+                        const vData = window.${'$'}gameVariables._data || [];
+                        const vNames = (window.${'$'}dataSystem && window.${'$'}dataSystem.variables) || [];
+                        for (let i = 1; i < Math.min(300, Math.max(vData.length, vNames.length)); i++) {
+                          if (typeof vData[i] === 'number') {
+                            map['var:' + i] = { engine: 'RPGMaker', kind: 'variable', key: String(i), label: vNames[i] ? (i + ': ' + vNames[i]) : ('Var #' + i), value: String(vData[i]) };
+                          }
+                        }
+                        emit(map);
+                        return;
+                      }
+                      if (window.renpy_exec) {
+                        const py = "import json\n_o = {}\nfor _k, _v in renpy.store.__dict__.items():\n  if not _k.startswith('_') and isinstance(_v, (int, float)) and not isinstance(_v, bool):\n    _o[_k] = _v\nresult = json.dumps(_o)";
+                        window.renpy_exec(py).then(res => {
+                          const parsed = typeof res === 'string' ? JSON.parse(res || '{}') : {};
+                          const map = {};
+                          for (const k of Object.keys(parsed)) {
+                            map[k] = { engine: "Ren'Py", kind: 'renpy_var', key: k, label: k, value: String(parsed[k]) };
+                          }
+                          emit(map);
+                        }).catch(() => {});
+                        return;
+                      }
+                      emit({});
+                    } catch (_) { emit({}); }
+                  };
+
+                  // 6. RPG Maker MV/MZ + Ren'Py Store / Affection / Label / Item / Map Inspector
                   window.__winplayGetRpgState = function() {
                     try {
                       const isRpg = !!(window.${'$'}gameParty && window.${'$'}gameSwitches && window.${'$'}gameVariables);
@@ -642,6 +933,14 @@ class NodeJsPolyfillBridge(
                           const nm = varNames[i] ? (i + ': ' + varNames[i]) : ('Var #' + i);
                           variables[nm] = String(varData[i] !== undefined ? varData[i] : 0);
                         }
+                        const rpgItems = {};
+                        if (window.${'$'}dataItems) {
+                          window.${'$'}dataItems.slice(1, 61).forEach(it => { if (it && it.id && it.name) rpgItems[String(it.id)] = it.name; });
+                        }
+                        const rpgMaps = {};
+                        if (window.${'$'}dataMapInfos) {
+                          window.${'$'}dataMapInfos.slice(1, 61).forEach(mp => { if (mp && mp.id && mp.name) rpgMaps[String(mp.id)] = mp.name; });
+                        }
                         const members = (window.${'$'}gameParty.members ? window.${'$'}gameParty.members() : []).map(m =>
                           (m.name ? m.name() : 'Actor') + ' Lv' + (m.level || 1) + ' HP:' + (m.hp || 0) + '/' + (m.mhp || 0)
                         );
@@ -653,24 +952,33 @@ class NodeJsPolyfillBridge(
                           partyNames: members,
                           switches: switches,
                           variables: variables,
-                          renpyNumericVars: {}
+                          renpyNumericVars: {},
+                          renpyAffectionVars: {},
+                          renpyLabels: [],
+                          rpgItems: rpgItems,
+                          rpgMaps: rpgMaps
                         });
                         if (nativeFs && nativeFs.reportRpgStateJson) nativeFs.reportRpgStateJson(payload);
                         return payload;
                       }
                       if (window.renpy_exec) {
-                        const py = "import json\n_out = {}\nfor _k, _v in renpy.store.__dict__.items():\n  if not _k.startswith('_') and isinstance(_v, (int, float)) and not isinstance(_v, bool):\n    _out[_k] = str(_v)\n    if len(_out) >= 60: break\nresult = json.dumps(_out)";
+                        const py = "import json\n_nums, _aff = {}, {}\nfor _k, _v in renpy.store.__dict__.items():\n  if not _k.startswith('_') and isinstance(_v, (int, float)) and not isinstance(_v, bool):\n    _lk = _k.lower()\n    if any(_w in _lk for _w in ('love','affection','aff','trust','rel','lust','heart','bond','corr','points')):\n      _aff[_k] = str(_v)\n    if len(_nums) < 60: _nums[_k] = str(_v)\n_lbls = [l for l in sorted(renpy.get_all_labels()) if not l.startswith('_')][:50]\nresult = json.dumps({'nums': _nums, 'aff': _aff, 'labels': _lbls})";
                         window.renpy_exec(py).then(res => {
                           const parsed = typeof res === 'string' ? JSON.parse(res || '{}') : {};
+                          const nums = parsed.nums || {};
                           const payload = JSON.stringify({
                             detected: true,
                             engine: "Ren'Py WASM",
                             mapId: 0,
-                            gold: Number(parsed.money || parsed.gold || parsed.cash || 0) || 0,
+                            gold: Number(nums.money || nums.gold || nums.cash || 0) || 0,
                             partyNames: [],
                             switches: {},
                             variables: {},
-                            renpyNumericVars: parsed
+                            renpyNumericVars: nums,
+                            renpyAffectionVars: parsed.aff || {},
+                            renpyLabels: parsed.labels || [],
+                            rpgItems: {},
+                            rpgMaps: {}
                           });
                           if (nativeFs && nativeFs.reportRpgStateJson) nativeFs.reportRpgStateJson(payload);
                         }).catch(() => {});
@@ -693,9 +1001,17 @@ class NodeJsPolyfillBridge(
                       } else if (kind === 'variable' && window.${'$'}gameVariables) {
                         const num = Number(value);
                         window.${'$'}gameVariables.setValue(Number(id), isNaN(num) ? String(value) : num);
+                      } else if (kind === 'give_item' && window.${'$'}gameParty && window.${'$'}dataItems) {
+                        const it = window.${'$'}dataItems[Number(id)];
+                        if (it) window.${'$'}gameParty.gainItem(it, Number(value) || 10);
+                      } else if (kind === 'teleport' && window.${'$'}gamePlayer) {
+                        window.${'$'}gamePlayer.reserveTransfer(Number(id), 1, 1, 2, 0);
                       } else if (kind === 'renpy_var' && window.renpy_set) {
                         const num = Number(value);
                         window.renpy_set(String(id), isNaN(num) ? String(value) : num, false);
+                      } else if (kind === 'renpy_jump' && window.renpy_exec) {
+                        const safeLabel = String(id).replace(/[^a-zA-Z0-9_]/g, '');
+                        if (safeLabel) window.renpy_exec("renpy.jump('" + safeLabel + "')\nresult = True");
                       } else if (kind === 'heal_all') {
                         window.__winplayTriggerCheatAction('heal_all', 0);
                       }
@@ -707,7 +1023,7 @@ class NodeJsPolyfillBridge(
                     }
                   };
 
-                  // 7. Synchronous nw.js + Node.js Polyfill (fs, path, os, process, Buffer)
+                  // 7. Synchronous nw.js + Node.js Polyfill (RPG Maker MV/MZ only!)
                   if (!$enableNw || !nativeFs) return;
 
                   function b64ToBytes(b64) {

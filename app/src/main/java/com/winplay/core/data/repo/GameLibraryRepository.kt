@@ -3,6 +3,7 @@ package com.winplay.core.data.repo
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import com.winplay.core.audit.WinPlaySelfHealer
 import com.winplay.core.data.db.CrashLogEntity
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.data.db.ModEntryEntity
@@ -177,6 +178,19 @@ class GameLibraryRepository(
             ?: File(managedSavesRoot, id).apply { mkdirs() }
         saveDir.mkdirs()
 
+        val coversDir = File(context.filesDir, "winplay_covers").apply { mkdirs() }
+        val resolvedCover = sig.coverPath ?: existing?.coverPath ?: WinPlaySelfHealer.autoExtractRealCoverArt(
+            gameRoot = sig.rootDir,
+            engineType = sig.engineType,
+            coversDir = coversDir,
+            gameId = id
+        )
+        val defaultCollection = existing?.collectionTag ?: when (sig.engineType) {
+            EngineType.RENPY_8, EngineType.RENPY_7 -> "Visual Novels"
+            EngineType.RPG_MAKER_MV, EngineType.RPG_MAKER_MZ, EngineType.RPG_MAKER_XP_VX_ACE, EngineType.RPG_MAKER_2000_2003 -> "RPGs"
+            else -> "Playing"
+        }
+
         val entity = GameEntity(
             id = id,
             title = existing?.title ?: sig.title,
@@ -187,7 +201,7 @@ class GameLibraryRepository(
             entryRelativePath = sig.entryRelativePath,
             saveDirPath = saveDir.absolutePath,
             iconPath = sig.iconPath ?: existing?.iconPath,
-            coverPath = sig.coverPath ?: existing?.coverPath,
+            coverPath = resolvedCover,
             windowsExePath = sig.windowsExePath,
             subRuntimeHint = sig.subRuntimeHint,
             confidenceReason = sig.confidenceReason,
@@ -196,6 +210,9 @@ class GameLibraryRepository(
             lastPlayedMs = existing?.lastPlayedMs ?: 0L,
             addedAtMs = existing?.addedAtMs ?: System.currentTimeMillis(),
             debugMode = existing?.debugMode ?: false,
+            collectionTag = defaultCollection,
+            sessionCount = existing?.sessionCount ?: 0,
+            lastSelfHealSummary = existing?.lastSelfHealSummary ?: "",
             touchLayoutJson = existing?.touchLayoutJson ?: WinPlayJson.encodeToString(
                 WinPlayTouchLayout.serializer(),
                 if (sig.engineType == EngineType.RENPY_8 || sig.engineType == EngineType.RENPY_7) {
@@ -227,6 +244,49 @@ class GameLibraryRepository(
 
     suspend fun updateTitle(game: GameEntity, newTitle: String) {
         if (newTitle.isNotBlank()) gameDao.update(game.copy(title = newTitle.trim()))
+    }
+
+    suspend fun updateCollectionTag(gameId: String, tag: String) {
+        gameDao.updateCollectionTag(gameId, tag.ifBlank { "Playing" })
+    }
+
+    suspend fun updateSelfHealSummary(gameId: String, summary: String) {
+        gameDao.updateSelfHealSummary(gameId, summary.take(200))
+    }
+
+    suspend fun setCoverArtFile(gameId: String, filePath: String) {
+        val current = gameDao.getById(gameId) ?: return
+        if (File(filePath).isFile) gameDao.update(current.copy(coverPath = filePath))
+    }
+
+    suspend fun rescanMissingCoverArt(games: List<GameEntity>): Int = withContext(Dispatchers.IO) {
+        val coversDir = File(context.filesDir, "winplay_covers").apply { mkdirs() }
+        var found = 0
+        for (g in games) {
+            val hasCover = !g.coverPath.isNullOrBlank() && File(g.coverPath).isFile
+            if (!hasCover) {
+                val extracted = WinPlaySelfHealer.autoExtractRealCoverArt(
+                    gameRoot = File(g.rootPath),
+                    engineType = EngineType.byId(g.engineTypeId),
+                    coversDir = coversDir,
+                    gameId = g.id
+                )
+                if (extracted != null) {
+                    gameDao.update(g.copy(coverPath = extracted))
+                    found++
+                }
+            }
+        }
+        found
+    }
+
+    fun listGameScreenshots(gameTitle: String): List<File> {
+        val outDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES) ?: context.filesDir, "WinPlay")
+        if (!outDir.isDirectory) return emptyList()
+        val prefix = gameTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(30)
+        return outDir.listFiles { f -> f.isFile && f.extension.equals("png", true) && f.name.startsWith(prefix) }
+            ?.sortedByDescending { it.lastModified() }
+            .orEmpty()
     }
 
     suspend fun updateDebugMode(game: GameEntity, debug: Boolean) {

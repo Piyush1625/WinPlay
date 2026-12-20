@@ -10,7 +10,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.winplay.core.WinPlayApp
 import com.winplay.core.audit.AuditReport
+import com.winplay.core.audit.SelfHealEvent
 import com.winplay.core.audit.WinPlayBugAuditor
+import com.winplay.core.audit.WinPlaySelfHealer
+import com.winplay.core.runtime.ModConflictInfo
+import com.winplay.core.runtime.ModOverlayVfs
+import com.winplay.core.runtime.RenPyWebPackBuilder
+import com.winplay.core.saves.RtpAndCloudManager
+import com.winplay.core.saves.RtpSlotStatus
 import com.winplay.core.data.db.CrashLogEntity
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.data.db.ModEntryEntity
@@ -94,6 +101,14 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
     private val _auditRunning = MutableStateFlow(false)
     val auditRunning: StateFlow<Boolean> = _auditRunning.asStateFlow()
 
+    private val _cacheSizeBytes = MutableStateFlow(0L)
+    val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
+
+    private val _rtpSlots = MutableStateFlow<List<RtpSlotStatus>>(emptyList())
+    val rtpSlots: StateFlow<List<RtpSlotStatus>> = _rtpSlots.asStateFlow()
+
+    val selfHealEvents: StateFlow<List<SelfHealEvent>> = WinPlaySelfHealer.events
+
     init {
         refreshEnvironment()
     }
@@ -114,6 +129,8 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
             val (catalog, online) = app.pluginHub.fetchCatalog(url)
             _pluginHubItems.value = catalog
             _hubOnline.value = online
+            _cacheSizeBytes.value = withContext(Dispatchers.IO) { RenPyWebPackBuilder.getPackCacheSizeBytes(app.cacheDir) }
+            _rtpSlots.value = withContext(Dispatchers.IO) { RtpAndCloudManager.inspectRtpSlots(app, settings.first().rtpBaseDirPath) }
             _hubLoading.value = false
         }
     }
@@ -153,6 +170,91 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
     fun updateGameTitle(game: GameEntity, title: String) = viewModelScope.launch {
         repo.updateTitle(game, title)
         _statusMessage.value = "Renamed title to '${title.trim()}'"
+    }
+    fun updateCollectionTag(gameId: String, tag: String) = viewModelScope.launch {
+        repo.updateCollectionTag(gameId, tag)
+        _statusMessage.value = "Moved to '$tag'"
+    }
+    fun setScreenshotAsCover(gameId: String, path: String) = viewModelScope.launch {
+        repo.setCoverArtFile(gameId, path)
+        _statusMessage.value = "Screenshot applied as game poster!"
+    }
+    fun listGameScreenshots(gameTitle: String): List<File> = repo.listGameScreenshots(gameTitle)
+    fun detectModConflicts(mods: List<ModEntryEntity>): List<ModConflictInfo> =
+        ModOverlayVfs.detectModConflicts(mods.filter { it.enabled }.map { it.name to File(it.modDirPath) })
+
+    fun runAutonomousSelfHeal() = viewModelScope.launch {
+        _auditRunning.value = true
+        val fixedCovers = repo.rescanMissingCoverArt(games.value)
+        var disabledMods = 0
+        withContext(Dispatchers.IO) {
+            allMods.value.forEach { m ->
+                if (m.enabled && !File(m.modDirPath).isDirectory) {
+                    repo.setModEnabled(m.id, false)
+                    disabledMods++
+                }
+            }
+            if (disabledMods > 0) {
+                WinPlaySelfHealer.recordHeal("Mods", "$disabledMods missing mod folder(s)", "Auto-disabled broken mod layers")
+            }
+            var badSaves = 0
+            allSnapshots.value.forEach { s ->
+                if (!com.winplay.core.plugin.RuntimePackManager.isValidZipOrApkFile(File(s.zipPath))) {
+                    repo.deleteSnapshot(s)
+                    badSaves++
+                }
+            }
+            if (badSaves > 0) {
+                WinPlaySelfHealer.recordHeal("Save Vault", "$badSaves corrupt snapshot(s)", "Auto-pruned invalid backup entries")
+            }
+            _cacheSizeBytes.value = RenPyWebPackBuilder.getPackCacheSizeBytes(app.cacheDir)
+        }
+        val summary = buildList {
+            if (fixedCovers > 0) add("$fixedCovers cover(s) extracted")
+            if (disabledMods > 0) add("$disabledMods broken mod(s) disabled")
+        }.joinToString(", ").ifBlank { "All libraries verified healthy" }
+        _statusMessage.value = "WinPlay AI Heal: $summary"
+        _auditRunning.value = false
+        runBugAudit()
+    }
+
+    fun clearPackCache() = viewModelScope.launch(Dispatchers.IO) {
+        val count = RenPyWebPackBuilder.clearPackCache(app.cacheDir)
+        _cacheSizeBytes.value = RenPyWebPackBuilder.getPackCacheSizeBytes(app.cacheDir)
+        _statusMessage.value = "Cleared $count cached game pack(s)"
+    }
+
+    fun syncCloudSaves() = viewModelScope.launch(Dispatchers.IO) {
+        val uri = settings.value.cloudSyncFolderUri
+        val res = RtpAndCloudManager.syncSnapshotsToCloudFolder(app, uri, allSnapshots.value)
+        _statusMessage.value = res.fold(
+            onSuccess = { "Cloud Sync complete: $it new backup(s) synced" },
+            onFailure = { it.message ?: "Cloud sync failed" }
+        )
+    }
+
+    fun exportDiagnosticBundle(destUri: Uri, game: GameEntity? = null) = viewModelScope.launch(Dispatchers.IO) {
+        val tmpZip = File(app.cacheDir, "winplay_diag_${System.currentTimeMillis()}.zip")
+        val reportText = _auditReport.value?.toPlainTextReport().orEmpty()
+        val res = WinPlaySelfHealer.exportDiagnosticBundleZip(
+            context = app,
+            game = game,
+            consoleLogs = emptyList(),
+            networkLogs = emptyList(),
+            auditReportText = reportText,
+            outZip = tmpZip
+        )
+        if (res.isSuccess) {
+            runCatching {
+                app.contentResolver.openOutputStream(destUri)?.use { out ->
+                    tmpZip.inputStream().use { it.copyTo(out) }
+                }
+            }
+            tmpZip.delete()
+            _statusMessage.value = "Exported WinPlay diagnostic bundle (.zip)"
+        } else {
+            _statusMessage.value = "Bundle export failed: ${res.exceptionOrNull()?.message}"
+        }
     }
     fun updateCoverArt(gameId: String, uri: Uri) = viewModelScope.launch {
         val res = repo.updateCoverArtFromUri(gameId, uri)
@@ -375,6 +477,20 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
     fun setLibraryGridView(v: Boolean) = viewModelScope.launch { app.settingsStore.setLibraryGridView(v) }
     fun setLibrarySortMode(mode: String) = viewModelScope.launch { app.settingsStore.setLibrarySortMode(mode) }
     fun setAmbientAnimations(v: Boolean) = viewModelScope.launch { app.settingsStore.setAmbientAnimations(v) }
+    fun setAutoSelfHeal(v: Boolean) = viewModelScope.launch { app.settingsStore.setAutoSelfHeal(v) }
+    fun setDefaultFpsCap(cap: Int) = viewModelScope.launch { app.settingsStore.setDefaultFpsCap(cap) }
+    fun setBatterySaverGlobal(v: Boolean) = viewModelScope.launch { app.settingsStore.setBatterySaverGlobal(v) }
+    fun setShowExtendedTelemetry(v: Boolean) = viewModelScope.launch { app.settingsStore.setShowExtendedTelemetry(v) }
+    fun setGamepadUiNavigation(v: Boolean) = viewModelScope.launch { app.settingsStore.setGamepadUiNavigation(v) }
+    fun setCloudSyncFolderUri(uri: String) = viewModelScope.launch {
+        app.settingsStore.setCloudSyncFolderUri(uri)
+        _statusMessage.value = "Cloud / Syncthing folder connected"
+    }
+    fun setRtpBaseDirPath(path: String) = viewModelScope.launch {
+        app.settingsStore.setRtpBaseDirPath(path)
+        _rtpSlots.value = withContext(Dispatchers.IO) { RtpAndCloudManager.inspectRtpSlots(app, path) }
+        _statusMessage.value = "RPG Maker RTP directory updated"
+    }
     fun setGlobalCheatProfile(profile: WinPlayCheatProfile) = viewModelScope.launch {
         app.settingsStore.setGlobalCheatProfile(profile)
     }

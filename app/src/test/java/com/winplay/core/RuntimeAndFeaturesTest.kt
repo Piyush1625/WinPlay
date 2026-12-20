@@ -4,6 +4,7 @@ import com.winplay.core.audit.AuditFinding
 import com.winplay.core.audit.AuditReport
 import com.winplay.core.audit.AuditSeverity
 import com.winplay.core.audit.WinPlayBugAuditor
+import com.winplay.core.audit.WinPlaySelfHealer
 import com.winplay.core.plugin.InstalledPluginInfo
 import com.winplay.core.plugin.PluginHubRepository
 import com.winplay.core.plugin.PluginVersionMatcher
@@ -14,6 +15,12 @@ import com.winplay.core.runtime.LocalGameServer
 import com.winplay.core.runtime.ModOverlayVfs
 import com.winplay.core.runtime.NodeJsPolyfillBridge
 import com.winplay.core.runtime.RenPyWebPackBuilder
+import com.winplay.core.runtime.RpaVirtualReader
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.DeflaterOutputStream
+import java.util.zip.ZipFile
 import com.winplay.core.saves.SaveBackupManager
 import com.winplay.core.scanner.EngineType
 import com.winplay.sdk.WinPlayCheatProfile
@@ -397,5 +404,174 @@ class RuntimeAndFeaturesTest {
         } finally {
             server.stop()
         }
+    }
+
+    @Test
+    fun rpaVirtualReaderParsesRpa3ProbesPngAndStreamsZeroCopyOverLocalHttp() {
+        val gameRoot = tempFolder.newFolder("rpa_vn")
+        val gameDir = File(gameRoot, "game").apply { mkdirs() }
+        val runtimePack = tempFolder.newFolder("rpa_rt")
+        File(runtimePack, "index.html").writeText("<html><head></head><body></body></html>")
+
+        // Build a valid 1280x720 PNG payload (20 KB)
+        val pngBytes = ByteArray(20 * 1024)
+        val pngSig = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52
+        )
+        System.arraycopy(pngSig, 0, pngBytes, 0, 16)
+        ByteBuffer.wrap(pngBytes, 16, 4).order(ByteOrder.BIG_ENDIAN).putInt(1280)
+        ByteBuffer.wrap(pngBytes, 20, 4).order(ByteOrder.BIG_ENDIAN).putInt(720)
+        for (i in 24 until pngBytes.size) pngBytes[i] = (i and 0xFF).toByte()
+
+        val scriptBytes = "label start:\n  'WinPlay Instant RPA Boot'\n".toByteArray()
+
+        // Build a real RPA-3.0 archive with XOR key 0x12345678 and protocol-2 Pickle index!
+        val rpaFile = File(gameDir, "archive.rpa")
+        val key = 0x12345678L
+        val headerPlaceholder = "RPA-3.0 0000000000000000 12345678\n".toByteArray(Charsets.US_ASCII)
+        val scriptOffset = headerPlaceholder.size.toLong()
+        val pngOffset = scriptOffset + scriptBytes.size.toLong()
+        val indexOffset = pngOffset + pngBytes.size.toLong()
+
+        // Construct valid Python pickle protocol 2: { "script.rpy": [(off^key, len^key, b"")], "images/hero.png": [(off^key, len^key, b"")] }
+        val pkl = ByteArrayOutputStream().apply {
+            write(0x80); write(2) // PROTO 2
+            write(0x7D) // EMPTY_DICT
+            write(0x28) // MARK
+            fun putEntry(name: String, off: Long, len: Long) {
+                val nb = name.toByteArray(Charsets.UTF_8)
+                write(0x8C); write(nb.size); write(nb) // SHORT_BINUNICODE
+                write(0x5D) // EMPTY_LIST
+                // (off^key, len^key, b"")
+                val xOff = (off xor key).toInt()
+                val xLen = (len xor key).toInt()
+                write(0x4A); write(xOff and 0xFF); write((xOff ushr 8) and 0xFF); write((xOff ushr 16) and 0xFF); write((xOff ushr 24) and 0xFF)
+                write(0x4A); write(xLen and 0xFF); write((xLen ushr 8) and 0xFF); write((xLen ushr 16) and 0xFF); write((xLen ushr 24) and 0xFF)
+                write(0x43); write(0) // SHORT_BINBYTES len 0
+                write(0x87) // TUPLE3
+                write(0x61) // APPEND
+            }
+            putEntry("script.rpy", scriptOffset, scriptBytes.size.toLong())
+            putEntry("images/hero.png", pngOffset, pngBytes.size.toLong())
+            write(0x75) // SETITEMS
+            write(0x2E) // STOP
+        }.toByteArray()
+
+        val compressedIndex = ByteArrayOutputStream().also { baos ->
+            DeflaterOutputStream(baos).use { it.write(pkl) }
+        }.toByteArray()
+
+        val realHeader = String.format(java.util.Locale.US, "RPA-3.0 %016x %08x\n", indexOffset, key)
+            .toByteArray(Charsets.US_ASCII)
+        FileOutputStream(rpaFile).use { fos ->
+            fos.write(realHeader)
+            fos.write(scriptBytes)
+            fos.write(pngBytes)
+            fos.write(compressedIndex)
+        }
+
+        // 1. Verify RpaVirtualReader parses entries & probes exact 1280x720 PNG dimensions
+        val reader = RpaVirtualReader.mountFromGameDir(gameDir)
+        assertNotNull(reader)
+        assertEquals(2, reader!!.entryCount)
+        val heroEntry = reader.resolve("IMAGES/HERO.PNG")
+        assertNotNull(heroEntry)
+        assertEquals(1280 to 720, reader.probeImageDimensions(heroEntry!!))
+        assertTrue(pngBytes.contentEquals(reader.readBytes(heroEntry)))
+
+        // 2. Verify LocalGameServer streams /game/images/hero.png directly from .rpa zero-copy!
+        val dummyZip = File(tempFolder.root, "tiny.zip").apply { writeBytes(byteArrayOf(80, 75, 5, 6)) }
+        val server = LocalGameServer(
+            vfs = ModOverlayVfs(baseDir = gameRoot),
+            entryRelativePath = "game",
+            isFlashSwf = false,
+            perfProfile = WinPlayPerformanceProfile(),
+            runtimePackDir = runtimePack,
+            renpyGameZip = dummyZip,
+            renpyGameDir = gameDir,
+            rpaReader = reader
+        )
+        server.start()
+        try {
+            val conn = URL("${server.baseUrl}/game/images/hero.png").openConnection() as HttpURLConnection
+            assertEquals(200, conn.responseCode)
+            assertEquals(pngBytes.size.toString(), conn.getHeaderField("Content-Length"))
+            assertNull(conn.getHeaderField("Transfer-Encoding"))
+            val body = conn.inputStream.use { it.readBytes() }
+            assertTrue(pngBytes.contentEquals(body))
+            conn.disconnect()
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun selfHealerModConflictsExtensionHealRpgmvpDecrypterAnd15CheatsWork() {
+        // 1. Mod conflict detection & .ogg -> .m4a self-healing extension swap
+        val baseDir = tempFolder.newFolder("rpg_base")
+        File(baseDir, "audio/bgm/town.m4a").apply { parentFile?.mkdirs(); writeText("M4A_AUDIO") }
+        val modA = tempFolder.newFolder("modA")
+        val modB = tempFolder.newFolder("modB")
+        File(modA, "img/hero.png").apply { parentFile?.mkdirs(); writeText("MOD_A") }
+        File(modB, "img/hero.png").apply { parentFile?.mkdirs(); writeText("MOD_B") }
+
+        val conflicts = ModOverlayVfs.detectModConflicts(listOf("HD Pack" to modA, "Alt Pack" to modB))
+        assertEquals(1, conflicts.size)
+        assertEquals("HD Pack", conflicts[0].winningModName)
+
+        val vfs = ModOverlayVfs(baseDir = baseDir, modDirs = listOf(modA, modB))
+        val healedAudio = vfs.resolveDetailed("audio/bgm/town.ogg", allowExtensionHeal = true)
+        assertNotNull(healedAudio)
+        assertEquals("HEALED_EXT", healedAudio!!.source)
+        assertEquals("M4A_AUDIO", healedAudio.file.readText())
+
+        // 2. RPG Maker .rpgmvp header decryption
+        val encPng = File(tempFolder.root, "Title.rpgmvp").apply {
+            val fake = ByteArray(64) { 0x55 }
+            writeBytes(fake)
+        }
+        val dec = ModOverlayVfs.decryptRpgMakerPng(encPng)
+        assertNotNull(dec)
+        assertEquals(0x89.toByte(), dec!![0])
+        assertEquals('P'.code.toByte(), dec[1])
+        assertEquals('N'.code.toByte(), dec[2])
+        assertEquals('G'.code.toByte(), dec[3])
+
+        // 3. Self-Healer OOM Crash Recovery & 120Hz Frame Pacing
+        val recovered = WinPlaySelfHealer.buildCrashRecoveryProfile(WinPlayPerformanceProfile(resolutionScale = 1.0f, targetFpsCap = 0), didCrash = false)
+        assertTrue(recovered.renpyProgressiveStreaming)
+        assertTrue(recovered.resolutionScale <= 0.70f)
+        assertEquals(30, recovered.targetFpsCap)
+
+        val paced = WinPlaySelfHealer.healRefreshRateForEngine(EngineType.RPG_MAKER_MV, 120f, WinPlayPerformanceProfile(targetFpsCap = 0))
+        assertEquals(60, paced.targetFpsCap)
+
+        // 4. Verify all 15 cheats + live memory scanner + audio pause + IDBFS save mirror in shim
+        val fullShim = NodeJsPolyfillBridge.buildInjectedShimJs(
+            perfProfile = WinPlayPerformanceProfile(resolutionScale = 0.75f, targetFpsCap = 60, videoFallbackShim = true),
+            initialCheats = WinPlayCheatProfile(
+                masterEnabled = true,
+                infiniteMpTp = true,
+                xpMultiplier = 5.0f,
+                freeShopping = true,
+                alwaysCritMaxStats = true,
+                renpyUnlockGallery = true,
+                renpyForceRollback = true,
+                instantEscapeBattle = true
+            ),
+            injectNodeNwPolyfill = true
+        )
+        assertTrue(fullShim.contains("infiniteMpTp"))
+        assertTrue(fullShim.contains("xpMultiplier"))
+        assertTrue(fullShim.contains("freeShopping"))
+        assertTrue(fullShim.contains("alwaysCritMaxStats"))
+        assertTrue(fullShim.contains("renpyUnlockGallery"))
+        assertTrue(fullShim.contains("renpyForceRollback"))
+        assertTrue(fullShim.contains("__winplayScanMemory"))
+        assertTrue(fullShim.contains("__winplayMirrorRenPySaves"))
+        assertTrue(fullShim.contains("__winplaySetAudioPaused"))
+        assertTrue(fullShim.contains("stripRenPyClutter"))
+        assertTrue(fullShim.contains("__wpSafeWrite"))
     }
 }

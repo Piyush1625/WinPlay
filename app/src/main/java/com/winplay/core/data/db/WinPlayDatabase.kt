@@ -14,7 +14,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SaveSnapshotEntity::class,
         CrashLogEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class WinPlayDatabase : RoomDatabase() {
@@ -35,6 +35,14 @@ abstract class WinPlayDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE games ADD COLUMN collectionTag TEXT NOT NULL DEFAULT 'Playing'")
+                db.execSQL("ALTER TABLE games ADD COLUMN sessionCount INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE games ADD COLUMN lastSelfHealSummary TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): WinPlayDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -42,7 +50,7 @@ abstract class WinPlayDatabase : RoomDatabase() {
                     WinPlayDatabase::class.java,
                     "winplay_library.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { instance = it }

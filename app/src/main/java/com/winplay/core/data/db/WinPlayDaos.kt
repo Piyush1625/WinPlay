@@ -30,8 +30,14 @@ interface GameDao {
     @Query("DELETE FROM games WHERE id = :id")
     suspend fun deleteById(id: String)
 
-    @Query("UPDATE games SET playTimeMs = playTimeMs + :deltaMs, lastPlayedMs = :nowMs WHERE id = :id")
+    @Query("UPDATE games SET playTimeMs = playTimeMs + :deltaMs, lastPlayedMs = :nowMs, sessionCount = sessionCount + 1 WHERE id = :id")
     suspend fun recordSession(id: String, deltaMs: Long, nowMs: Long)
+
+    @Query("UPDATE games SET collectionTag = :tag WHERE id = :id")
+    suspend fun updateCollectionTag(id: String, tag: String)
+
+    @Query("UPDATE games SET lastSelfHealSummary = :summary WHERE id = :id")
+    suspend fun updateSelfHealSummary(id: String, summary: String)
 }
 
 @Dao
