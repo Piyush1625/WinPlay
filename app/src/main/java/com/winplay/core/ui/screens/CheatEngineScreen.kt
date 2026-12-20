@@ -266,12 +266,14 @@ fun CheatEngineScreen(
                     }
 
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            50_000L to "\$50K",
-                            500_000L to "\$500K",
-                            999_999L to "\$999K",
-                            9_999_999L to "\$9.9M"
-                        ).forEach { (amt, label) ->
+                        items(
+                            listOf(
+                                50_000L to "\$50K",
+                                500_000L to "\$500K",
+                                999_999L to "\$999K",
+                                9_999_999L to "\$9.9M"
+                            )
+                        ) { (amt, label) ->
                             WinPlayFilterPill(
                                 label = label,
                                 selected = activeProfile.moneyAmount == amt,
