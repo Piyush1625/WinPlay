@@ -152,9 +152,10 @@ class LocalGameServer(
         val rawHtml = htmlFile.readText(Charsets.UTF_8)
         val shimTag = """<script src="/__winplay/shim.js"></script>"""
         val headRegex = Regex("<head[^>]*>", RegexOption.IGNORE_CASE)
+        val headMatch = headRegex.find(rawHtml)
         val patched = when {
             rawHtml.contains("/__winplay/shim.js") -> rawHtml
-            headRegex.containsMatchIn(rawHtml) -> headRegex.replaceFirst(rawHtml) { "${it.value}\n$shimTag" }
+            headMatch != null -> rawHtml.replaceRange(headMatch.range, "${headMatch.value}\n$shimTag")
             else -> "$shimTag\n$rawHtml"
         }
         call.respondText(patched, ContentType.Text.Html)
