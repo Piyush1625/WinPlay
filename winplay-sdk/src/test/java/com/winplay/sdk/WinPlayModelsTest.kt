@@ -19,6 +19,14 @@ class WinPlayModelsTest {
             gamepadProfile = WinPlayGamepadProfile.defaultRpgMaker().copy(analogDeadzone = 0.30f),
             touchLayout = WinPlayTouchLayout.defaultLayout().copy(opacity = 0.75f),
             perfProfile = WinPlayPerformanceProfile(orientationMode = "PORTRAIT", enableCoopCoep = false),
+            cheatProfile = WinPlayCheatProfile(
+                masterEnabled = true,
+                moneyCheat = true,
+                moneyAmount = 5_000_000L,
+                unlimitedLife = true,
+                unlimitedGold = true,
+                speedMultiplier = 2.0f
+            ),
             debugMode = true
         )
 
@@ -28,6 +36,10 @@ class WinPlayModelsTest {
         assertEquals(original, decoded)
         assertEquals(2, decoded.modPaths.size)
         assertTrue(decoded.debugMode)
+        assertTrue(decoded.cheatProfile.masterEnabled)
+        assertTrue(decoded.cheatProfile.unlimitedLife)
+        assertTrue(decoded.cheatProfile.unlimitedGold)
+        assertEquals(5_000_000L, decoded.cheatProfile.moneyAmount)
         assertEquals(0.75f, decoded.touchLayout.opacity, 0.0001f)
         assertEquals(0.30f, decoded.gamepadProfile.analogDeadzone, 0.0001f)
         assertEquals("PORTRAIT", decoded.perfProfile.orientationMode)

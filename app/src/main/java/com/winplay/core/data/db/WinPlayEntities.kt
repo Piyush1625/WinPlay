@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayJson
 import com.winplay.sdk.WinPlayPerformanceProfile
@@ -40,6 +41,10 @@ data class GameEntity(
     val perfProfileJson: String = WinPlayJson.encodeToString(
         WinPlayPerformanceProfile.serializer(),
         WinPlayPerformanceProfile()
+    ),
+    val cheatProfileJson: String = WinPlayJson.encodeToString(
+        WinPlayCheatProfile.serializer(),
+        WinPlayCheatProfile()
     )
 ) {
     fun touchLayout(): WinPlayTouchLayout =
@@ -53,6 +58,10 @@ data class GameEntity(
     fun perfProfile(): WinPlayPerformanceProfile =
         runCatching { WinPlayJson.decodeFromString(WinPlayPerformanceProfile.serializer(), perfProfileJson) }
             .getOrDefault(WinPlayPerformanceProfile())
+
+    fun cheatProfile(): WinPlayCheatProfile =
+        runCatching { WinPlayJson.decodeFromString(WinPlayCheatProfile.serializer(), cheatProfileJson) }
+            .getOrDefault(WinPlayCheatProfile())
 }
 
 @Entity(

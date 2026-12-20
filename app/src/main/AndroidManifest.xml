@@ -25,6 +25,13 @@
         <package android:name="com.xiaoji.egggame" />
         <package android:name="com.gamehub.app" />
         <package android:name="com.termux.x11" />
+        <package android:name="org.easyrpg.player" />
+        <package android:name="org.mkxpz.android" />
+        <package android:name="com.mkxpz.android" />
+        <package android:name="com.bookerrues9.mkxpz" />
+        <package android:name="org.godotengine.editor.v4" />
+        <package android:name="org.godotengine.editor.v3" />
+        <package android:name="org.renpy.android" />
     </queries>
 
     <application

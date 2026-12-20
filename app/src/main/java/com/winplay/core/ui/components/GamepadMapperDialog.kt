@@ -11,13 +11,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.winplay.core.ui.theme.WinPlayColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -97,9 +96,10 @@ fun GamepadMapperDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Left Analog → Arrow Keys", style = MaterialTheme.typography.bodyMedium)
-                    Switch(
+                    WinPlayToggle(
                         checked = profile.mapLeftStickToArrows,
-                        onCheckedChange = { profile = profile.copy(mapLeftStickToArrows = it) }
+                        onCheckedChange = { profile = profile.copy(mapLeftStickToArrows = it) },
+                        activeColor = WinPlayColors.PlasmaCyan
                     )
                 }
 
@@ -140,13 +140,13 @@ fun GamepadMapperDialog(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            AssistChip(
+                            WinPlayFilterPill(
+                                label = if (isListening) "Listening..." else binding.label,
+                                selected = isListening,
                                 onClick = {
                                     listeningDomKey = if (isListening) null else binding.domKey
                                 },
-                                label = {
-                                    Text(if (isListening) "Listening..." else binding.label)
-                                }
+                                accentColor = if (isListening) WinPlayColors.CheatGold else WinPlayColors.PlasmaCyan
                             )
                         }
                     }

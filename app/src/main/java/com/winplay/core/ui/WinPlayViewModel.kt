@@ -1,6 +1,9 @@
 package com.winplay.core.ui
 
 import android.app.Application
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
@@ -17,6 +20,8 @@ import com.winplay.core.plugin.PluginHubItem
 import com.winplay.core.plugin.PluginVersionMatcher
 import com.winplay.core.plugin.WindowsContainerApp
 import com.winplay.core.scanner.EngineType
+import com.winplay.core.scanner.ExecutionBackend
+import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayLaunchRequest
 import com.winplay.sdk.WinPlayPerformanceProfile
@@ -24,6 +29,7 @@ import com.winplay.sdk.WinPlayPluginCatalogEntry
 import com.winplay.sdk.WinPlayPluginHelper
 import com.winplay.sdk.WinPlayTouchLayout
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -39,6 +45,7 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
 
     private val app = WinPlayApp.from(application)
     private val repo = app.repository
+    private var activeDownloadJob: Job? = null
 
     val games: StateFlow<List<GameEntity>> = repo.observeGames()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -83,21 +90,10 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
         refreshEnvironment()
     }
 
-    fun clearStatusMessage() {
-        _statusMessage.value = null
-    }
-
-    fun showStatus(msg: String) {
-        _statusMessage.value = msg
-    }
-
-    fun setSearchQuery(q: String) {
-        _searchQuery.value = q
-    }
-
-    fun setEngineFilter(engineId: String?) {
-        _engineFilter.value = engineId
-    }
+    fun clearStatusMessage() { _statusMessage.value = null }
+    fun showStatus(msg: String) { _statusMessage.value = msg }
+    fun setSearchQuery(q: String) { _searchQuery.value = q }
+    fun setEngineFilter(engineId: String?) { _engineFilter.value = engineId }
 
     fun refreshEnvironment() {
         viewModelScope.launch {
@@ -120,7 +116,7 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val summary = repo.importFolderTreeUri(treeUri, scanSubfolders)
             _statusMessage.value = if (summary.addedGames.isNotEmpty()) {
-                "Imported ${summary.addedGames.size} game(s): ${summary.addedGames.joinToString { it.title }}"
+                "Imported ${summary.addedGames.size} title(s): ${summary.addedGames.joinToString { it.title }}"
             } else {
                 summary.skippedReason ?: "No games detected in selected folder."
             }
@@ -129,25 +125,31 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
 
     fun importZip(zipUri: Uri, displayName: String?) {
         viewModelScope.launch {
-            _statusMessage.value = "Extracting & scanning archive..."
+            _statusMessage.value = "Extracting & auto-scanning archive..."
             val summary = repo.importZipUri(zipUri, displayName)
             _statusMessage.value = if (summary.addedGames.isNotEmpty()) {
                 "Imported from ZIP: ${summary.addedGames.first().title}"
             } else {
-                summary.skippedReason ?: "ZIP archive did not contain a supported game."
+                summary.skippedReason ?: "ZIP archive did not contain a recognized game engine."
             }
         }
     }
 
-    // ---- Game Detail Observations & Mutations ----
+    // ---- Game Detail & Cheats ----
 
-    fun observeGame(id: String): Flow<GameEntity?> = repo.observeGame(id)
     fun observeModsForGame(gameId: String): Flow<List<ModEntryEntity>> = repo.observeModsForGame(gameId)
     fun observeSnapshotsForGame(gameId: String): Flow<List<SaveSnapshotEntity>> = repo.observeSnapshotsForGame(gameId)
     fun observeCrashLogs(gameId: String): Flow<List<CrashLogEntity>> = repo.observeCrashLogs(gameId)
 
     fun toggleFavorite(game: GameEntity) = viewModelScope.launch { repo.toggleFavorite(game) }
-    fun updateGameTitle(game: GameEntity, title: String) = viewModelScope.launch { repo.updateTitle(game, title) }
+    fun updateGameTitle(game: GameEntity, title: String) = viewModelScope.launch {
+        repo.updateTitle(game, title)
+        _statusMessage.value = "Renamed title to '${title.trim()}'"
+    }
+    fun updateCoverArt(gameId: String, uri: Uri) = viewModelScope.launch {
+        val res = repo.updateCoverArtFromUri(gameId, uri)
+        _statusMessage.value = if (res.isSuccess) "Custom cover art updated!" else "Failed to set cover art"
+    }
     fun updateDebugMode(game: GameEntity, debug: Boolean) = viewModelScope.launch { repo.updateDebugMode(game, debug) }
     fun updatePerfProfile(gameId: String, profile: WinPlayPerformanceProfile) =
         viewModelScope.launch { repo.updatePerfProfile(gameId, profile) }
@@ -155,12 +157,19 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.updateGamepadProfile(gameId, profile) }
     fun updateTouchLayout(gameId: String, layout: WinPlayTouchLayout) =
         viewModelScope.launch { repo.updateTouchLayout(gameId, layout) }
+    fun updateCheatProfile(gameId: String, profile: WinPlayCheatProfile) =
+        viewModelScope.launch { repo.updateCheatProfile(gameId, profile) }
+    fun applyCheatToAllGames(profile: WinPlayCheatProfile) = viewModelScope.launch {
+        app.settingsStore.setGlobalCheatProfile(profile)
+        games.value.forEach { g -> repo.updateCheatProfile(g.id, profile) }
+        _statusMessage.value = "Synced Cheat Engine preset across ${games.value.size} game(s)"
+    }
     fun deleteGame(gameId: String) = viewModelScope.launch {
         repo.deleteGame(gameId)
-        _statusMessage.value = "Removed game from WinPlay library (files on disk kept intact)"
+        _statusMessage.value = "Removed game from WinPlay library (files kept on disk)"
     }
 
-    // ---- Mod Layering ----
+    // ---- Mods ----
 
     fun addModFolder(gameId: String, treeUri: Uri) {
         viewModelScope.launch {
@@ -171,22 +180,15 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
             )
         }
     }
-
-    fun setModEnabled(modId: String, enabled: Boolean) = viewModelScope.launch {
-        repo.setModEnabled(modId, enabled)
-    }
-
+    fun setModEnabled(modId: String, enabled: Boolean) = viewModelScope.launch { repo.setModEnabled(modId, enabled) }
     fun moveModPriority(mods: List<ModEntryEntity>, index: Int, moveUp: Boolean) {
         val target = if (moveUp) index - 1 else index + 1
         if (target !in mods.indices) return
-        viewModelScope.launch {
-            repo.swapModPriorities(mods[index], mods[target])
-        }
+        viewModelScope.launch { repo.swapModPriorities(mods[index], mods[target]) }
     }
-
     fun deleteMod(modId: String) = viewModelScope.launch { repo.deleteMod(modId) }
 
-    // ---- Save Snapshots ----
+    // ---- Saves ----
 
     fun createSaveSnapshot(game: GameEntity, label: String = "Manual Snapshot") {
         viewModelScope.launch {
@@ -197,7 +199,6 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
             )
         }
     }
-
     fun restoreSaveSnapshot(game: GameEntity, snapshot: SaveSnapshotEntity) {
         viewModelScope.launch {
             val res = repo.restoreSaveSnapshot(game, snapshot)
@@ -207,14 +208,12 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
             )
         }
     }
-
     fun exportSaveSnapshot(snapshot: SaveSnapshotEntity, destUri: Uri) {
         viewModelScope.launch {
             val res = repo.exportSnapshotToUri(snapshot, destUri)
-            _statusMessage.value = if (res.isSuccess) "Exported save backup ZIP" else "Export failed"
+            _statusMessage.value = if (res.isSuccess) "Exported save ZIP" else "Export failed"
         }
     }
-
     fun importSaveZip(game: GameEntity, zipUri: Uri) {
         viewModelScope.launch {
             val res = repo.importSaveZipUri(game, zipUri)
@@ -224,14 +223,10 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
             )
         }
     }
-
-    fun deleteSnapshot(snapshot: SaveSnapshotEntity) = viewModelScope.launch {
-        repo.deleteSnapshot(snapshot)
-    }
-
+    fun deleteSnapshot(snapshot: SaveSnapshotEntity) = viewModelScope.launch { repo.deleteSnapshot(snapshot) }
     fun clearCrashLogs(gameId: String) = viewModelScope.launch { repo.clearCrashLogs(gameId) }
 
-    // ---- Plugin Matching, Launch IPC & Hub Download ----
+    // ---- Direct In-App Plugin Downloads & Launching ----
 
     fun findInstalledPluginFor(game: GameEntity): InstalledPluginInfo? {
         val engine = EngineType.byId(game.engineTypeId)
@@ -251,6 +246,16 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    fun canLaunchInAppEngine(game: GameEntity): Boolean {
+        val engine = EngineType.byId(game.engineTypeId)
+        if (engine.backend == ExecutionBackend.BUILTIN_WEBVIEW) return true
+        if (engine == EngineType.RENPY_8 || engine == EngineType.RENPY_7) {
+            return app.runtimePacks.getRuntimeDir(engine.pluginEngineId) != null ||
+                app.runtimePacks.getRuntimeDir(EngineType.RENPY_8.pluginEngineId) != null
+        }
+        return false
+    }
+
     suspend fun buildExternalPluginIntent(game: GameEntity, plugin: InstalledPluginInfo): Intent {
         if (settings.value.autoBackupSavesOnLaunch) {
             repo.createSaveSnapshot(game, "Auto-Backup Before Launch")
@@ -267,6 +272,7 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
             gamepadProfile = game.gamepadProfile(),
             touchLayout = game.touchLayout(),
             perfProfile = game.perfProfile(),
+            cheatProfile = game.cheatProfile(),
             debugMode = game.debugMode
         )
         return WinPlayPluginHelper.createLaunchIntent(
@@ -276,17 +282,29 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    fun launchCompanionEngineApp(plugin: InstalledPluginInfo, game: GameEntity) {
+        val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("WinPlay Game Folder", game.rootPath))
+        val launchIntent = app.packageManager.getLaunchIntentForPackage(plugin.packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra("winplay.game_dir", game.rootPath)
+            putExtra("winplay.game_title", game.title)
+        }
+        if (launchIntent != null) {
+            runCatching { app.startActivity(launchIntent) }
+            _statusMessage.value = "Opened ${plugin.displayName} • Copied game folder path to clipboard"
+        } else {
+            _statusMessage.value = "${plugin.displayName} could not be launched"
+        }
+    }
+
     fun handlePluginReturnResult(gameId: String, engineId: String, resultCode: Int, data: Intent?) {
         val parsed = WinPlayPluginHelper.parseReturnResult(resultCode, data)
         viewModelScope.launch {
-            if (parsed.playDurationMs > 0L) {
-                repo.recordSession(gameId, parsed.playDurationMs)
-            }
+            if (parsed.playDurationMs > 0L) repo.recordSession(gameId, parsed.playDurationMs)
             if (!parsed.cleanExit) {
                 val traceText = parsed.crashLogPath?.let { path ->
-                    withContext(Dispatchers.IO) {
-                        runCatching { File(path).readText() }.getOrNull()
-                    }
+                    withContext(Dispatchers.IO) { runCatching { File(path).readText() }.getOrNull() }
                 } ?: parsed.crashSummary ?: "Plugin exited abnormally without traceback."
                 repo.saveCrashLog(
                     gameId = gameId,
@@ -294,32 +312,45 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
                     summary = parsed.crashSummary ?: "External plugin runtime crash",
                     traceback = traceText
                 )
-                _statusMessage.value = "Plugin reported a crash — traceback saved in Game Details > Crash Logs"
+                _statusMessage.value = "Plugin crash captured in Game Details → Crash Logs"
             }
         }
     }
 
     fun downloadPlugin(entry: WinPlayPluginCatalogEntry) {
-        viewModelScope.launch {
-            app.pluginHub.downloadAndVerifyPlugin(entry).collect { state ->
+        activeDownloadJob?.cancel()
+        activeDownloadJob = viewModelScope.launch {
+            app.pluginHub.downloadAndInstallDirect(entry).collect { state ->
                 _downloadState.value = state
+                if (state is PluginDownloadState.InstalledRuntimePackReady) {
+                    refreshEnvironment()
+                }
             }
         }
     }
 
-    fun resetDownloadState() {
+    fun cancelActiveDownload() {
+        activeDownloadJob?.cancel()
+        activeDownloadJob = null
         _downloadState.value = PluginDownloadState.Idle
+        _statusMessage.value = "Download cancelled"
     }
 
+    fun uninstallRuntimePack(engineId: String, displayName: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.pluginHub.uninstallRuntimePack(engineId)
+            refreshEnvironment()
+            _statusMessage.value = "Uninstalled $displayName"
+        }
+    }
+
+    fun resetDownloadState() { _downloadState.value = PluginDownloadState.Idle }
     fun buildInstallApkIntent(apkFile: File): Intent = app.pluginHub.buildInstallApkIntent(apkFile)
 
     fun launchWindowsHandoff(containerPkg: String, game: GameEntity) {
         val exePath = game.windowsExePath ?: File(game.rootPath, game.entryRelativePath).absolutePath
         val res = app.windowsHandoff.launchHandoff(containerPkg, exePath, game.title)
-        _statusMessage.value = res.fold(
-            onSuccess = { it },
-            onFailure = { it.message ?: "Could not launch Windows container" }
-        )
+        _statusMessage.value = res.fold(onSuccess = { it }, onFailure = { it.message ?: "Launch failed" })
     }
 
     // ---- Settings ----
@@ -333,4 +364,10 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
     fun setDefaultShowFpsHud(v: Boolean) = viewModelScope.launch { app.settingsStore.setDefaultShowFpsHud(v) }
     fun setAutoBackupSavesOnLaunch(v: Boolean) = viewModelScope.launch { app.settingsStore.setAutoBackupSavesOnLaunch(v) }
     fun setPreferExternalFlashPlugin(v: Boolean) = viewModelScope.launch { app.settingsStore.setPreferExternalFlashPlugin(v) }
+    fun setLibraryGridView(v: Boolean) = viewModelScope.launch { app.settingsStore.setLibraryGridView(v) }
+    fun setLibrarySortMode(mode: String) = viewModelScope.launch { app.settingsStore.setLibrarySortMode(mode) }
+    fun setAmbientAnimations(v: Boolean) = viewModelScope.launch { app.settingsStore.setAmbientAnimations(v) }
+    fun setGlobalCheatProfile(profile: WinPlayCheatProfile) = viewModelScope.launch {
+        app.settingsStore.setGlobalCheatProfile(profile)
+    }
 }

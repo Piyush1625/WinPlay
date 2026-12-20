@@ -2,6 +2,8 @@ package com.winplay.core.runtime
 
 import android.util.Base64
 import android.webkit.JavascriptInterface
+import com.winplay.sdk.WinPlayCheatProfile
+import com.winplay.sdk.WinPlayJson
 import com.winplay.sdk.WinPlayPerformanceProfile
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -16,7 +18,8 @@ data class RpgMakerLiveState(
     val gold: Int = 0,
     val partyNames: List<String> = emptyList(),
     val switches: Map<String, Boolean> = emptyMap(),
-    val variables: Map<String, String> = emptyMap()
+    val variables: Map<String, String> = emptyMap(),
+    val renpyNumericVars: Map<String, String> = emptyMap()
 )
 
 data class RuntimeConsoleEntry(
@@ -26,17 +29,8 @@ data class RuntimeConsoleEntry(
 )
 
 /**
- * Synchronous `@JavascriptInterface` Bridge & `nw.js` / Node.js Polyfill Generator.
- *
- * Solves one of the hardest real-world RPG Maker MV/MZ Android traps:
- * `StorageManager` calls Node's `fs.existsSync`, `fs.readFileSync`, `fs.writeFileSync`, and
- * `fs.mkdirSync` **synchronously**. Async `fetch()` cannot emulate synchronous JS returns,
- * whereas Android WebView's `@JavascriptInterface` invokes Kotlin synchronously on a dedicated
- * binder thread—giving RPG Maker MV/MZ genuine desktop-grade file saves without freezing UI.
- *
- * Security & Integrity:
- * - All reads resolve through [ModOverlayVfs] (save dir first, then mods, then base game).
- * - All writes are strictly sandboxed into [saveDir] (never mutating base game files!).
+ * Synchronous `@JavascriptInterface` Bridge, `nw.js` / Node.js Polyfill,
+ * AND Universal Live Cheat Engine (RPG Maker MV/MZ + Ren'Py WASM + Twine/Tyrano/HTML5).
  */
 class NodeJsPolyfillBridge(
     private val vfs: ModOverlayVfs,
@@ -53,10 +47,6 @@ class NodeJsPolyfillBridge(
         saveDir.mkdirs()
     }
 
-    /**
-     * Maps a JS path (which may look like `/game/www/save/file1.rmmzsave`, `./save/global.rpgsave`,
-     * `C:\Game\www\save\config.rpgsave`, or an absolute `saveDir` path) to a sandboxed writable File.
-     */
     internal fun resolveWritableFile(rawJsPath: String): File {
         val rel = normalizeToRelativeOrSave(rawJsPath)
         val target = if (rel.startsWith("save/", ignoreCase = true) || rel.equals("save", ignoreCase = true)) {
@@ -72,11 +62,6 @@ class NodeJsPolyfillBridge(
         return if (canonicalTarget.startsWith(canonicalBase)) target else File(saveDir, target.name)
     }
 
-    /**
-     * Resolves a read path checking:
-     * 1. Save directory (and save write overlay)
-     * 2. ModOverlayVfs (enabled mods -> base game, case-insensitive)
-     */
     internal fun resolveReadableFile(rawJsPath: String): File? {
         val rel = normalizeToRelativeOrSave(rawJsPath)
         if (rel.startsWith("_save_root/")) {
@@ -87,13 +72,10 @@ class NodeJsPolyfillBridge(
             val sub = rel.removePrefix("save/").removePrefix("SAVE/")
             val saveFile = File(saveDir, sub)
             if (saveFile.exists()) return saveFile
-            // Also check legacy save files inside base game directory on first run
             vfs.resolve(rel)?.let { return it }
             return null
         }
-        if (rel.equals("save", ignoreCase = true)) {
-            return saveDir
-        }
+        if (rel.equals("save", ignoreCase = true)) return saveDir
         val overlayWrite = File(vfsWriteOverlayDir, rel)
         if (overlayWrite.isFile) return overlayWrite
         return vfs.resolve(rel)
@@ -119,10 +101,7 @@ class NodeJsPolyfillBridge(
             cleaned.startsWith("/winplay/game") -> cleaned = cleaned.removePrefix("/winplay/game")
         }
 
-        // Strip Windows drive letters like C:/Game/www/save/file1.rpgsave
-        if (cleaned.length >= 2 && cleaned[1] == ':') {
-            cleaned = cleaned.substring(2)
-        }
+        if (cleaned.length >= 2 && cleaned[1] == ':') cleaned = cleaned.substring(2)
         cleaned = cleaned.trimStart('/')
         if (cleaned.startsWith("www/", ignoreCase = true) && vfs.baseDir.name.equals("www", ignoreCase = true)) {
             cleaned = cleaned.substring(4)
@@ -130,13 +109,8 @@ class NodeJsPolyfillBridge(
         return ModOverlayVfs.normalizeRelativePath(cleaned) ?: ""
     }
 
-    // ---- Synchronous @JavascriptInterface Bridge Methods ----
-
-    @JavascriptInterface
-    fun getSaveDir(): String = "/winplay/save"
-
-    @JavascriptInterface
-    fun getGameDir(): String = "/winplay/game"
+    @JavascriptInterface fun getSaveDir(): String = "/winplay/save"
+    @JavascriptInterface fun getGameDir(): String = "/winplay/game"
 
     @JavascriptInterface
     fun existsSync(path: String): Boolean {
@@ -160,9 +134,7 @@ class NodeJsPolyfillBridge(
     fun readFileBase64Sync(path: String): String? {
         val file = resolveReadableFile(path) ?: return null
         if (!file.isFile) return null
-        return runCatching {
-            Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
-        }.getOrNull()
+        return runCatching { Base64.encodeToString(file.readBytes(), Base64.NO_WRAP) }.getOrNull()
     }
 
     @JavascriptInterface
@@ -173,41 +145,32 @@ class NodeJsPolyfillBridge(
     }
 
     @JavascriptInterface
-    fun writeFileBase64Sync(path: String, base64Data: String): Boolean {
-        return runCatching {
-            val target = resolveWritableFile(path)
-            target.parentFile?.mkdirs()
-            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
-            target.writeBytes(bytes)
-            true
-        }.getOrDefault(false)
-    }
+    fun writeFileBase64Sync(path: String, base64Data: String): Boolean = runCatching {
+        val target = resolveWritableFile(path)
+        target.parentFile?.mkdirs()
+        target.writeBytes(Base64.decode(base64Data, Base64.DEFAULT))
+        true
+    }.getOrDefault(false)
 
     @JavascriptInterface
-    fun writeFileUtf8Sync(path: String, textData: String): Boolean {
-        return runCatching {
-            val target = resolveWritableFile(path)
-            target.parentFile?.mkdirs()
-            target.writeText(textData, Charsets.UTF_8)
-            true
-        }.getOrDefault(false)
-    }
+    fun writeFileUtf8Sync(path: String, textData: String): Boolean = runCatching {
+        val target = resolveWritableFile(path)
+        target.parentFile?.mkdirs()
+        target.writeText(textData, Charsets.UTF_8)
+        true
+    }.getOrDefault(false)
 
     @JavascriptInterface
-    fun mkdirSync(path: String): Boolean {
-        return runCatching {
-            val target = resolveWritableFile(path)
-            target.mkdirs() || target.isDirectory
-        }.getOrDefault(true)
-    }
+    fun mkdirSync(path: String): Boolean = runCatching {
+        val target = resolveWritableFile(path)
+        target.mkdirs() || target.isDirectory
+    }.getOrDefault(true)
 
     @JavascriptInterface
-    fun unlinkSync(path: String): Boolean {
-        return runCatching {
-            val target = resolveWritableFile(path)
-            if (target.exists() && target.isFile) target.delete() else true
-        }.getOrDefault(false)
-    }
+    fun unlinkSync(path: String): Boolean = runCatching {
+        val target = resolveWritableFile(path)
+        if (target.exists() && target.isFile) target.delete() else true
+    }.getOrDefault(false)
 
     @JavascriptInterface
     fun readdirSyncJson(path: String): String {
@@ -252,14 +215,22 @@ class NodeJsPolyfillBridge(
         const val JS_BRIDGE_NAME = "WinPlayNativeFs"
 
         /**
-         * Generates `/__winplay/shim.js`, injected into `<head>` before any game script runs.
-         * Implements synchronous `nw.js` + Node `fs`/`path`/`os`/`process`/`Buffer`,
-         * legacy `KeyboardEvent.keyCode` injection, FPS telemetry, live console capture,
-         * and RPG Maker MV/MZ runtime inspector hooks.
+         * Builds `/__winplay/shim.js`, combining:
+         * 1. Live Console & Error Telemetry Capture
+         * 2. Real-time FPS Counter
+         * 3. Canvas 2D Fallback Override
+         * 4. Legacy KeyboardEvent.keyCode + RPG Maker Input Sync
+         * 5. Universal Live Cheat Engine (Money, Unlimited Life, Unlimited Gold, 1-Hit Kill,
+         *    No Encounters, Walk Through Walls, 1x–4x Speedhack, Max Level/Items, & Ren'Py Store Injector)
+         * 6. Synchronous `nw.js` + Node `fs`/`path`/`os`/`process`/`Buffer` Polyfill
          */
-        fun buildInjectedShimJs(perfProfile: WinPlayPerformanceProfile): String {
+        fun buildInjectedShimJs(
+            perfProfile: WinPlayPerformanceProfile,
+            initialCheats: WinPlayCheatProfile = WinPlayCheatProfile()
+        ): String {
             val enableNw = perfProfile.enableNwJsPolyfill
             val forceCanvas2d = perfProfile.rendererBackend == "CANVAS_2D"
+            val initialCheatJson = WinPlayJson.encodeToString(WinPlayCheatProfile.serializer(), initialCheats)
             return """
                 (function() {
                   if (window.__WINPLAY_SHIM_LOADED__) return;
@@ -288,7 +259,7 @@ class NodeJsPolyfillBridge(
                     sendLog('CRASH', ['UnhandledPromiseRejection:', ev.reason]);
                   });
 
-                  // 2. Real-time FPS Counter via requestAnimationFrame
+                  // 2. Real-time FPS Counter
                   (function startFpsLoop() {
                     let frames = 0;
                     let last = performance.now();
@@ -305,13 +276,11 @@ class NodeJsPolyfillBridge(
                     requestAnimationFrame(tick);
                   })();
 
-                  // 3. Optional Canvas 2D Fallback for broken WebGL GPU drivers
+                  // 3. Optional Canvas 2D Fallback
                   if ($forceCanvas2d) {
                     const origGetContext = HTMLCanvasElement.prototype.getContext;
                     HTMLCanvasElement.prototype.getContext = function(type, attrs) {
-                      if (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') {
-                        return null;
-                      }
+                      if (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') return null;
                       return origGetContext.call(this, type, attrs);
                     };
                   }
@@ -326,12 +295,7 @@ class NodeJsPolyfillBridge(
                   window.__winplayInjectKey = function(domKey, legacyKeyCode, isDown) {
                     try {
                       const type = isDown ? 'keydown' : 'keyup';
-                      const ev = new KeyboardEvent(type, {
-                        key: domKey,
-                        code: domKey,
-                        bubbles: true,
-                        cancelable: true
-                      });
+                      const ev = new KeyboardEvent(type, { key: domKey, code: domKey, bubbles: true, cancelable: true });
                       Object.defineProperty(ev, 'keyCode', { get: () => legacyKeyCode });
                       Object.defineProperty(ev, 'which', { get: () => legacyKeyCode });
                       window.dispatchEvent(ev);
@@ -346,50 +310,256 @@ class NodeJsPolyfillBridge(
                           }
                         }
                       }
+                    } catch (e) {}
+                  };
+
+                  // 5. UNIVERSAL LIVE CHEAT ENGINE (RPG Maker MV/MZ + Ren'Py WASM + Twine/Tyrano/HTML5)
+                  window.__winplayCheats = $initialCheatJson;
+                  let hooksInstalled = false;
+                  let renpyBusy = false;
+
+                  function installEngineHooks() {
+                    if (hooksInstalled) return;
+                    // RPG Maker MV / MZ Hooks
+                    if (window.Game_Battler && window.Game_Battler.prototype && window.Game_Battler.prototype.gainHp) {
+                      const origGainHp = window.Game_Battler.prototype.gainHp;
+                      window.Game_Battler.prototype.gainHp = function(value) {
+                        const c = window.__winplayCheats || {};
+                        if (c.masterEnabled && c.unlimitedLife && this.isActor && this.isActor() && value < 0) {
+                          return origGainHp.call(this, 0);
+                        }
+                        if (c.masterEnabled && c.oneHitKill && this.isEnemy && this.isEnemy() && value < 0) {
+                          return origGainHp.call(this, -9999999);
+                        }
+                        return origGainHp.call(this, value);
+                      };
+                      hooksInstalled = true;
+                    }
+                    if (window.Game_Player && window.Game_Player.prototype && window.Game_Player.prototype.executeEncounter) {
+                      const origEnc = window.Game_Player.prototype.executeEncounter;
+                      window.Game_Player.prototype.executeEncounter = function() {
+                        const c = window.__winplayCheats || {};
+                        if (c.masterEnabled && c.noEncounters) return false;
+                        return origEnc.call(this);
+                      };
+                    }
+                    if (window.SceneManager && window.SceneManager.updateScene && !window.SceneManager.__wpSpeedHook) {
+                      const origUpdate = window.SceneManager.updateScene.bind(window.SceneManager);
+                      window.SceneManager.__wpSpeedHook = true;
+                      window.SceneManager.updateScene = function() {
+                        origUpdate();
+                        const c = window.__winplayCheats || {};
+                        if (c.masterEnabled && c.speedMultiplier && c.speedMultiplier > 1.1) {
+                          const extra = Math.min(3, Math.floor(c.speedMultiplier) - 1);
+                          for (let i = 0; i < extra; i++) origUpdate();
+                        }
+                      };
+                    }
+                  }
+
+                  function applyCheatsToRenPy(c) {
+                    if (!window.renpy_exec || renpyBusy) return;
+                    const lines = [];
+                    if (c.renpyDevConsole) {
+                      lines.push("config.developer = True");
+                      lines.push("config.console = True");
+                    }
+                    if (c.renpyForceSkip) {
+                      lines.push("config.allow_skipping = True");
+                      lines.push("_preferences.skip_unseen = True");
+                    }
+                    const moneyTarget = c.unlimitedGold ? 9999999 : (c.moneyCheat ? (Number(c.moneyAmount) || 999999) : null);
+                    if (moneyTarget !== null) {
+                      lines.push(
+                        "for _k in list(renpy.store.__dict__.keys()):\n" +
+                        "  _lk = _k.lower()\n" +
+                        "  if any(_w in _lk for _w in ('money','gold','cash','coin','credit','dollar','gem','yen','currency')):\n" +
+                        "    _v = renpy.store.__dict__[_k]\n" +
+                        "    if isinstance(_v, (int, float)) and not isinstance(_v, bool) and _v < " + moneyTarget + ":\n" +
+                        "      renpy.store.__dict__[_k] = " + moneyTarget
+                      );
+                    }
+                    if (c.unlimitedLife) {
+                      lines.push(
+                        "for _k in list(renpy.store.__dict__.keys()):\n" +
+                        "  _lk = _k.lower()\n" +
+                        "  if any(_w in _lk for _w in ('hp','health','life','lives','energy','stamina','mana','mp')):\n" +
+                        "    _v = renpy.store.__dict__[_k]\n" +
+                        "    if isinstance(_v, (int, float)) and not isinstance(_v, bool) and _v < 999:\n" +
+                        "      renpy.store.__dict__[_k] = 999"
+                      );
+                    }
+                    if (lines.length === 0) return;
+                    renpyBusy = true;
+                    try {
+                      window.renpy_exec(lines.join("\n") + "\nresult = True").finally(() => { renpyBusy = false; });
+                    } catch (_) { renpyBusy = false; }
+                  }
+
+                  function applyCheatsToWebEngines(c) {
+                    // Twine SugarCube & TyranoBuilder state variable patching
+                    const stores = [];
+                    try { if (window.SugarCube && window.SugarCube.State && window.SugarCube.State.variables) stores.push(window.SugarCube.State.variables); } catch (_) {}
+                    try { if (window.TYRANO && window.TYRANO.kag && window.TYRANO.kag.stat && window.TYRANO.kag.stat.f) stores.push(window.TYRANO.kag.stat.f); } catch (_) {}
+                    const moneyTarget = c.unlimitedGold ? 9999999 : (c.moneyCheat ? (Number(c.moneyAmount) || 999999) : null);
+                    for (const st of stores) {
+                      for (const k of Object.keys(st)) {
+                        const lk = k.toLowerCase();
+                        if (typeof st[k] !== 'number') continue;
+                        if (moneyTarget !== null && /(money|gold|cash|coin|credit|dollar|gem)/.test(lk) && st[k] < moneyTarget) {
+                          st[k] = moneyTarget;
+                        }
+                        if (c.unlimitedLife && /(hp|health|life|lives|energy|stamina)/.test(lk) && st[k] < 999) {
+                          st[k] = 999;
+                        }
+                      }
+                    }
+                  }
+
+                  function enforceActiveCheats() {
+                    try {
+                      installEngineHooks();
+                      const c = window.__winplayCheats || {};
+                      if (!c.masterEnabled) return;
+
+                      // RPG Maker MV/MZ Live Enforcement
+                      if (window.${'$'}gameParty) {
+                        if (c.unlimitedGold && window.${'$'}gameParty._gold < 9999999) {
+                          window.${'$'}gameParty._gold = 9999999;
+                        } else if (c.moneyCheat && window.${'$'}gameParty._gold < (Number(c.moneyAmount) || 999999)) {
+                          window.${'$'}gameParty._gold = Number(c.moneyAmount) || 999999;
+                        }
+                        if (c.unlimitedLife && window.${'$'}gameParty.members) {
+                          window.${'$'}gameParty.members().forEach(a => {
+                            if (a && a.mhp && a.hp < a.mhp) a.setHp(a.mhp);
+                            if (a && a.mmp && a.mp < a.mmp) a.setMp(a.mmp);
+                            if (a && a.setTp) a.setTp(100);
+                          });
+                        }
+                      }
+                      if (window.${'$'}gamePlayer) {
+                        if (c.walkThroughWalls) window.${'$'}gamePlayer._through = true;
+                      }
+
+                      applyCheatsToWebEngines(c);
+                    } catch (_) {}
+                  }
+
+                  setInterval(enforceActiveCheats, 450);
+                  setInterval(function() {
+                    const c = window.__winplayCheats || {};
+                    if (c.masterEnabled) applyCheatsToRenPy(c);
+                  }, 1800);
+
+                  window.__winplayUpdateCheats = function(jsonStr) {
+                    try {
+                      window.__winplayCheats = JSON.parse(jsonStr);
+                      enforceActiveCheats();
+                      if (window.__winplayCheats.masterEnabled) applyCheatsToRenPy(window.__winplayCheats);
+                      if (window.${'$'}gamePlayer && !window.__winplayCheats.walkThroughWalls) {
+                        window.${'$'}gamePlayer._through = false;
+                      }
+                      window.__winplayGetRpgState();
+                      return true;
                     } catch (e) {
-                      sendLog('WARN', ['Key inject failed:', e]);
+                      sendLog('WARN', ['Cheat update failed:', e]);
+                      return false;
                     }
                   };
 
-                  // 5. RPG Maker MV/MZ Live Variable, Switch, Gold & Party Inspector
+                  window.__winplayTriggerCheatAction = function(action, val) {
+                    try {
+                      if (action === 'inject_money') {
+                        const amt = Number(val) || 999999;
+                        if (window.${'$'}gameParty) window.${'$'}gameParty._gold = amt;
+                        applyCheatsToRenPy({ moneyCheat: true, moneyAmount: amt });
+                        applyCheatsToWebEngines({ moneyCheat: true, moneyAmount: amt });
+                      } else if (action === 'unlimited_gold_burst') {
+                        if (window.${'$'}gameParty) window.${'$'}gameParty._gold = 9999999;
+                        applyCheatsToRenPy({ unlimitedGold: true });
+                        applyCheatsToWebEngines({ unlimitedGold: true });
+                      } else if (action === 'heal_all') {
+                        if (window.${'$'}gameParty && window.${'$'}gameParty.members) {
+                          window.${'$'}gameParty.members().forEach(a => { if (a.recoverAll) a.recoverAll(); });
+                        }
+                        applyCheatsToRenPy({ unlimitedLife: true });
+                      } else if (action === 'max_level_all') {
+                        if (window.${'$'}gameParty && window.${'$'}gameParty.members) {
+                          window.${'$'}gameParty.members().forEach(a => {
+                            if (a.changeLevel) a.changeLevel(a.maxLevel ? a.maxLevel() : 99, false);
+                            if (a.recoverAll) a.recoverAll();
+                          });
+                        }
+                      } else if (action === 'unlock_all_items') {
+                        if (window.${'$'}gameParty && window.${'$'}dataItems) {
+                          window.${'$'}dataItems.forEach(it => { if (it && it.id) window.${'$'}gameParty.gainItem(it, 99); });
+                        }
+                      }
+                      window.__winplayGetRpgState();
+                      return true;
+                    } catch (e) {
+                      sendLog('WARN', ['Cheat action failed:', e]);
+                      return false;
+                    }
+                  };
+
+                  // 6. RPG Maker MV/MZ + Ren'Py Store Live Variable Inspector
                   window.__winplayGetRpgState = function() {
                     try {
-                      const detected = !!(window.${'$'}gameParty && window.${'$'}gameSwitches && window.${'$'}gameVariables);
-                      if (!detected) {
-                        const empty = JSON.stringify({ detected: false });
-                        if (nativeFs && nativeFs.reportRpgStateJson) nativeFs.reportRpgStateJson(empty);
-                        return empty;
+                      const isRpg = !!(window.${'$'}gameParty && window.${'$'}gameSwitches && window.${'$'}gameVariables);
+                      if (isRpg) {
+                        const switches = {};
+                        const swData = window.${'$'}gameSwitches._data || [];
+                        const swNames = (window.${'$'}dataSystem && window.${'$'}dataSystem.switches) || [];
+                        for (let i = 1; i <= Math.min(80, Math.max(swData.length, swNames.length)); i++) {
+                          const nm = swNames[i] ? (i + ': ' + swNames[i]) : ('Switch #' + i);
+                          switches[nm] = !!swData[i];
+                        }
+                        const variables = {};
+                        const varData = window.${'$'}gameVariables._data || [];
+                        const varNames = (window.${'$'}dataSystem && window.${'$'}dataSystem.variables) || [];
+                        for (let i = 1; i <= Math.min(80, Math.max(varData.length, varNames.length)); i++) {
+                          const nm = varNames[i] ? (i + ': ' + varNames[i]) : ('Var #' + i);
+                          variables[nm] = String(varData[i] !== undefined ? varData[i] : 0);
+                        }
+                        const members = (window.${'$'}gameParty.members ? window.${'$'}gameParty.members() : []).map(m =>
+                          (m.name ? m.name() : 'Actor') + ' Lv' + (m.level || 1) + ' HP:' + (m.hp || 0) + '/' + (m.mhp || 0)
+                        );
+                        const payload = JSON.stringify({
+                          detected: true,
+                          engine: window.Utils && window.Utils.RPGMAKER_NAME ? window.Utils.RPGMAKER_NAME : 'RPGMaker',
+                          mapId: window.${'$'}gameMap ? (window.${'$'}gameMap.mapId ? window.${'$'}gameMap.mapId() : 0) : 0,
+                          gold: window.${'$'}gameParty._gold || 0,
+                          partyNames: members,
+                          switches: switches,
+                          variables: variables,
+                          renpyNumericVars: {}
+                        });
+                        if (nativeFs && nativeFs.reportRpgStateJson) nativeFs.reportRpgStateJson(payload);
+                        return payload;
                       }
-                      const switches = {};
-                      const swData = window.${'$'}gameSwitches._data || [];
-                      const swNames = (window.${'$'}dataSystem && window.${'$'}dataSystem.switches) || [];
-                      for (let i = 1; i <= Math.min(80, Math.max(swData.length, swNames.length)); i++) {
-                        const nm = swNames[i] ? (i + ': ' + swNames[i]) : ('Switch #' + i);
-                        switches[nm] = !!swData[i];
+                      if (window.renpy_exec) {
+                        const py = "import json\n_out = {}\nfor _k, _v in renpy.store.__dict__.items():\n  if not _k.startswith('_') and isinstance(_v, (int, float)) and not isinstance(_v, bool):\n    _out[_k] = str(_v)\n    if len(_out) >= 60: break\nresult = json.dumps(_out)";
+                        window.renpy_exec(py).then(res => {
+                          const parsed = typeof res === 'string' ? JSON.parse(res || '{}') : {};
+                          const payload = JSON.stringify({
+                            detected: true,
+                            engine: "Ren'Py WASM",
+                            mapId: 0,
+                            gold: Number(parsed.money || parsed.gold || parsed.cash || 0) || 0,
+                            partyNames: [],
+                            switches: {},
+                            variables: {},
+                            renpyNumericVars: parsed
+                          });
+                          if (nativeFs && nativeFs.reportRpgStateJson) nativeFs.reportRpgStateJson(payload);
+                        }).catch(() => {});
+                        return '{"detected":true,"engine":"RenPy"}';
                       }
-                      const variables = {};
-                      const varData = window.${'$'}gameVariables._data || [];
-                      const varNames = (window.${'$'}dataSystem && window.${'$'}dataSystem.variables) || [];
-                      for (let i = 1; i <= Math.min(80, Math.max(varData.length, varNames.length)); i++) {
-                        const nm = varNames[i] ? (i + ': ' + varNames[i]) : ('Var #' + i);
-                        variables[nm] = String(varData[i] !== undefined ? varData[i] : 0);
-                      }
-                      const members = (window.${'$'}gameParty.members ? window.${'$'}gameParty.members() : []).map(m =>
-                        (m.name ? m.name() : 'Actor') + ' HP:' + (m.hp || 0) + '/' + (m.mhp || 0)
-                      );
-                      const payload = JSON.stringify({
-                        detected: true,
-                        engine: window.Utils && window.Utils.RPGMAKER_NAME ? window.Utils.RPGMAKER_NAME : 'RPGMaker',
-                        mapId: window.${'$'}gameMap ? (window.${'$'}gameMap.mapId ? window.${'$'}gameMap.mapId() : 0) : 0,
-                        gold: window.${'$'}gameParty._gold || 0,
-                        partyNames: members,
-                        switches: switches,
-                        variables: variables
-                      });
-                      if (nativeFs && nativeFs.reportRpgStateJson) nativeFs.reportRpgStateJson(payload);
-                      return payload;
+                      const empty = JSON.stringify({ detected: false });
+                      if (nativeFs && nativeFs.reportRpgStateJson) nativeFs.reportRpgStateJson(empty);
+                      return empty;
                     } catch (e) {
-                      sendLog('WARN', ['RPG inspector read failed:', e]);
                       return '{"detected":false}';
                     }
                   };
@@ -403,18 +573,21 @@ class NodeJsPolyfillBridge(
                       } else if (kind === 'variable' && window.${'$'}gameVariables) {
                         const num = Number(value);
                         window.${'$'}gameVariables.setValue(Number(id), isNaN(num) ? String(value) : num);
-                      } else if (kind === 'heal_all' && window.${'$'}gameParty && window.${'$'}gameParty.members) {
-                        window.${'$'}gameParty.members().forEach(a => { if (a.recoverAll) a.recoverAll(); });
+                      } else if (kind === 'renpy_var' && window.renpy_set) {
+                        const num = Number(value);
+                        window.renpy_set(String(id), isNaN(num) ? String(value) : num, false);
+                      } else if (kind === 'heal_all') {
+                        window.__winplayTriggerCheatAction('heal_all', 0);
                       }
                       window.__winplayGetRpgState();
                       return true;
                     } catch (e) {
-                      sendLog('ERROR', ['RPG patch failed:', e]);
+                      sendLog('ERROR', ['Patch failed:', e]);
                       return false;
                     }
                   };
 
-                  // 6. Synchronous nw.js + Node.js Polyfill (fs, path, os, process, Buffer)
+                  // 7. Synchronous nw.js + Node.js Polyfill (fs, path, os, process, Buffer)
                   if (!$enableNw || !nativeFs) return;
 
                   function b64ToBytes(b64) {
@@ -456,9 +629,7 @@ class NodeJsPolyfillBridge(
                   const pathMod = {
                     sep: '/',
                     delimiter: ':',
-                    join: function() {
-                      return Array.from(arguments).filter(Boolean).join('/').replace(/\/+/g, '/');
-                    },
+                    join: function() { return Array.from(arguments).filter(Boolean).join('/').replace(/\/+/g, '/'); },
                     resolve: function() {
                       const joined = Array.from(arguments).filter(Boolean).join('/').replace(/\/+/g, '/');
                       return joined.startsWith('/') ? joined : '/winplay/game/' + joined;
@@ -482,14 +653,14 @@ class NodeJsPolyfillBridge(
                   };
 
                   const fsMod = {
-                    existsSync: function(p) { return !!nativeFs.existsSync(String(p)); },
-                    mkdirSync: function(p) { nativeFs.mkdirSync(String(p)); },
-                    unlinkSync: function(p) { nativeFs.unlinkSync(String(p)); },
-                    readdirSync: function(p) {
+                    existsSync: (p) => !!nativeFs.existsSync(String(p)),
+                    mkdirSync: (p) => { nativeFs.mkdirSync(String(p)); },
+                    unlinkSync: (p) => { nativeFs.unlinkSync(String(p)); },
+                    readdirSync: (p) => {
                       try { return JSON.parse(nativeFs.readdirSyncJson(String(p)) || '[]'); }
                       catch (_) { return []; }
                     },
-                    statSync: function(p) {
+                    statSync: (p) => {
                       const info = JSON.parse(nativeFs.statSyncJson(String(p)) || '{}');
                       return {
                         size: info.size || 0,
@@ -499,7 +670,7 @@ class NodeJsPolyfillBridge(
                         isFile: () => !!info.exists && !info.isDir
                       };
                     },
-                    readFileSync: function(p, opts) {
+                    readFileSync: (p, opts) => {
                       const enc = typeof opts === 'string' ? opts : (opts && opts.encoding);
                       if (enc && enc.toLowerCase().includes('utf')) {
                         const txt = nativeFs.readFileUtf8Sync(String(p));
@@ -511,7 +682,7 @@ class NodeJsPolyfillBridge(
                       const buf = window.Buffer.from(b64, 'base64');
                       return enc ? buf.toString(enc) : buf;
                     },
-                    writeFileSync: function(p, data, opts) {
+                    writeFileSync: (p, data, opts) => {
                       const enc = typeof opts === 'string' ? opts : (opts && opts.encoding);
                       if (typeof data === 'string' && (!enc || enc.toLowerCase().includes('utf'))) {
                         nativeFs.writeFileUtf8Sync(String(p), data);
@@ -522,7 +693,7 @@ class NodeJsPolyfillBridge(
                         nativeFs.writeFileBase64Sync(String(p), bytesToB64(bytes));
                       }
                     },
-                    renameSync: function(oldP, newP) {
+                    renameSync: (oldP, newP) => {
                       const b64 = nativeFs.readFileBase64Sync(String(oldP));
                       if (b64 != null) {
                         nativeFs.writeFileBase64Sync(String(newP), b64);
@@ -538,13 +709,7 @@ class NodeJsPolyfillBridge(
                     }
                   };
 
-                  const osMod = {
-                    platform: () => 'win32',
-                    homedir: () => '/winplay/save',
-                    tmpdir: () => '/winplay/save',
-                    EOL: '\n'
-                  };
-
+                  const osMod = { platform: () => 'win32', homedir: () => '/winplay/save', tmpdir: () => '/winplay/save', EOL: '\n' };
                   const fakeWin = {
                     show: () => {}, hide: () => {}, focus: () => {}, close: () => {},
                     enterFullscreen: () => {}, leaveFullscreen: () => {}, toggleFullscreen: () => {},
@@ -552,12 +717,10 @@ class NodeJsPolyfillBridge(
                     on: () => {}, once: () => {}, removeListener: () => {},
                     width: window.innerWidth, height: window.innerHeight
                   };
-
                   const nwApi = {
                     App: { dataPath: '/winplay/save', argv: [], fullArgv: [], manifest: { name: 'WinPlayGame' } },
                     Window: { get: () => fakeWin }
                   };
-
                   window.nw = nwApi;
                   window.process = {
                     platform: 'win32',
@@ -569,7 +732,6 @@ class NodeJsPolyfillBridge(
                     on: () => {},
                     exit: () => {}
                   };
-
                   const origRequire = window.require;
                   window.require = function(modName) {
                     switch (modName) {
@@ -580,7 +742,6 @@ class NodeJsPolyfillBridge(
                       case 'nw.gui': return nwApi;
                       default:
                         if (typeof origRequire === 'function') return origRequire(modName);
-                        sendLog('WARN', ['Unsupported require() module requested:', modName]);
                         return {};
                     }
                   };

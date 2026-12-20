@@ -30,6 +30,7 @@ object WinPlayContract {
     const val EXTRA_GAMEPAD_PROFILE = "extra.GAMEPAD_PROFILE"
     const val EXTRA_TOUCH_LAYOUT = "extra.TOUCH_LAYOUT"
     const val EXTRA_PERF_PROFILE = "extra.PERF_PROFILE"
+    const val EXTRA_CHEAT_PROFILE = "extra.CHEAT_PROFILE"
     const val EXTRA_DEBUG_MODE = "extra.DEBUG_MODE"
     const val EXTRA_GAME_TITLE = "extra.GAME_TITLE"
 

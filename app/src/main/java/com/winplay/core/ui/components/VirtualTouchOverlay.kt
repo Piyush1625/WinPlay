@@ -24,7 +24,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -208,11 +207,13 @@ fun VirtualTouchOverlay(
                                 Icon(Icons.Rounded.Refresh, contentDescription = "Reset layout", tint = Color(0xFF94A3B8))
                             }
                             Spacer(Modifier.width(4.dp))
-                            FilledTonalButton(onClick = onFinishEditing) {
-                                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Save")
-                            }
+                            WinPlayPlasmaButton(
+                                text = "Save",
+                                onClick = onFinishEditing,
+                                icon = Icons.Rounded.Check,
+                                style = PlasmaButtonStyle.EMERALD,
+                                compact = true
+                            )
                         }
                     }
 

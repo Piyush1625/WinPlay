@@ -182,8 +182,13 @@ object FolderFirstScanner {
         val cover = findFirstExisting(
             File(gameDir, "gui/main_menu.png"),
             File(gameDir, "gui/main_menu.jpg"),
-            File(gameDir, "gui/main_menu.webp")
-        )?.absolutePath ?: icon
+            File(gameDir, "gui/main_menu.webp"),
+            File(gameDir, "gui/game_menu.png"),
+            File(gameDir, "gui/game_menu.jpg")
+        )?.absolutePath
+            ?: findFirstImageIn(File(gameDir, "gui"))?.absolutePath
+            ?: findFirstImageIn(File(gameDir, "images"))?.absolutePath
+            ?: icon
 
         return DetectedGameSignature(
             title = title,

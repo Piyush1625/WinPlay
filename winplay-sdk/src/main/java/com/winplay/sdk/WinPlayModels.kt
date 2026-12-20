@@ -24,6 +24,7 @@ data class WinPlayLaunchRequest(
     val gamepadProfile: WinPlayGamepadProfile = WinPlayGamepadProfile.defaultRpgMaker(),
     val touchLayout: WinPlayTouchLayout = WinPlayTouchLayout.defaultLayout(),
     val perfProfile: WinPlayPerformanceProfile = WinPlayPerformanceProfile(),
+    val cheatProfile: WinPlayCheatProfile = WinPlayCheatProfile(),
     val debugMode: Boolean = false
 )
 
@@ -199,6 +200,26 @@ data class WinPlayPerformanceProfile(
 )
 
 /**
+ * Per-Game Universal Cheat Engine & Trainer Settings.
+ * Enforced live inside WinPlay's built-in Web / RPG Maker / Ren'Py runtimes
+ * and forwarded to compatible external Engine Plugin APKs.
+ */
+@Serializable
+data class WinPlayCheatProfile(
+    val masterEnabled: Boolean = false,
+    val moneyCheat: Boolean = false,
+    val moneyAmount: Long = 999_999L,
+    val unlimitedLife: Boolean = false,
+    val unlimitedGold: Boolean = false,
+    val oneHitKill: Boolean = false,
+    val noEncounters: Boolean = false,
+    val walkThroughWalls: Boolean = false,
+    val speedMultiplier: Float = 1.0f,
+    val renpyDevConsole: Boolean = false,
+    val renpyForceSkip: Boolean = false
+)
+
+/**
  * GitHub-hosted Plugin Hub Manifest schema (`hub/plugins.json`).
  */
 @Serializable
@@ -223,5 +244,7 @@ data class WinPlayPluginCatalogEntry(
     val sha256: String,
     val sizeBytes: Long = 0L,
     val runtimeTag: String = "",
-    val repositoryUrl: String = ""
+    val repositoryUrl: String = "",
+    /** "RUNTIME_PACK" (direct in-app ZIP engine extraction) or "APK_PLUGIN" (direct in-app APK download + install). */
+    val packageType: String = "APK_PLUGIN"
 )

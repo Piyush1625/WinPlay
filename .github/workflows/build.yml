@@ -42,8 +42,8 @@ jobs:
       - name: Generate SHA-256 Checksums
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/release/*.apk dist/WinPlay-Core-v1.0.0-release.apk
-          cp sample-plugin-stub/build/outputs/apk/debug/*.apk dist/WinPlay-SamplePlugin-v1.0.0-debug.apk
+          cp app/build/outputs/apk/release/*.apk dist/WinPlay-Core-v2.0.0-release.apk
+          cp sample-plugin-stub/build/outputs/apk/debug/*.apk dist/WinPlay-SamplePlugin-v2.0.0-debug.apk
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
           cat dist/SHA256SUMS.txt
           ls -lh dist/
@@ -53,7 +53,7 @@ jobs:
         with:
           name: WinPlay-APKs
           path: |
-            dist/WinPlay-Core-v1.0.0-release.apk
-            dist/WinPlay-SamplePlugin-v1.0.0-debug.apk
+            dist/WinPlay-Core-v2.0.0-release.apk
+            dist/WinPlay-SamplePlugin-v2.0.0-debug.apk
             dist/SHA256SUMS.txt
           retention-days: 30

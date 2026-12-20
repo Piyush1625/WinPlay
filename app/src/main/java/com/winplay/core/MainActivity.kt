@@ -12,20 +12,22 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -34,22 +36,31 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.data.db.SaveSnapshotEntity
+import com.winplay.core.plugin.InstalledPluginInfo
 import com.winplay.core.plugin.PluginDownloadState
 import com.winplay.core.runtime.ConnectedGamepadMonitor
 import com.winplay.core.runtime.GameRunnerActivity
 import com.winplay.core.scanner.EngineType
 import com.winplay.core.scanner.ExecutionBackend
 import com.winplay.core.ui.WinPlayViewModel
+import com.winplay.core.ui.components.DockDestination
+import com.winplay.core.ui.components.WinPlayAtmosphericCanvas
+import com.winplay.core.ui.components.WinPlayFloatingDock
+import com.winplay.core.ui.components.WinPlayTopToast
+import com.winplay.core.ui.screens.CheatEngineScreen
 import com.winplay.core.ui.screens.GameDetailScreen
 import com.winplay.core.ui.screens.LibraryScreen
 import com.winplay.core.ui.screens.PluginHubScreen
 import com.winplay.core.ui.screens.SavesAndModsScreen
 import com.winplay.core.ui.screens.SettingsScreen
+import com.winplay.core.ui.theme.WinPlayColors
 import com.winplay.core.ui.theme.WinPlayTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -60,6 +71,7 @@ class MainActivity : ComponentActivity() {
     private enum class FolderPickMode { SINGLE_GAME, PARENT_LIBRARY, ADD_MOD }
     private var pendingFolderMode = FolderPickMode.SINGLE_GAME
     private var pendingModGameId: String? = null
+    private var pendingCoverGameId: String? = null
     private var pendingSaveImportGame: GameEntity? = null
     private var pendingExportSnapshot: SaveSnapshotEntity? = null
     private var activePluginSessionGame: Pair<String, String>? = null
@@ -86,8 +98,12 @@ class MainActivity : ComponentActivity() {
 
     private val zipGamePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        val name = queryDisplayName(uri)
-        viewModel.importZip(uri, name)
+        viewModel.importZip(uri, queryDisplayName(uri))
+    }
+
+    private val coverImagePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val gameId = pendingCoverGameId ?: return@registerForActivityResult
+        if (uri != null) viewModel.updateCoverArt(gameId, uri)
     }
 
     private val saveImportPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -107,12 +123,7 @@ class MainActivity : ComponentActivity() {
     ) { result ->
         val session = activePluginSessionGame ?: return@registerForActivityResult
         activePluginSessionGame = null
-        viewModel.handlePluginReturnResult(
-            gameId = session.first,
-            engineId = session.second,
-            resultCode = result.resultCode,
-            data = result.data
-        )
+        viewModel.handlePluginReturnResult(session.first, session.second, result.resultCode, result.data)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -127,7 +138,7 @@ class MainActivity : ComponentActivity() {
                 darkTheme = settings.darkTheme,
                 dynamicColor = settings.dynamicMaterialYou
             ) {
-                WinPlayRootShell(
+                AetherConsoleRootShell(
                     viewModel = viewModel,
                     gamepadMonitor = gamepadMonitor,
                     hasAllFilesAccess = hasAllFilesAccessState.value,
@@ -143,6 +154,10 @@ class MainActivity : ComponentActivity() {
                     onPickZipArchive = {
                         zipGamePickerLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
                     },
+                    onPickCustomCover = { gameId ->
+                        pendingCoverGameId = gameId
+                        coverImagePickerLauncher.launch(arrayOf("image/*"))
+                    },
                     onPickModFolder = { gameId ->
                         pendingFolderMode = FolderPickMode.ADD_MOD
                         pendingModGameId = gameId
@@ -156,13 +171,14 @@ class MainActivity : ComponentActivity() {
                         pendingExportSnapshot = snapshot
                         saveExportCreatorLauncher.launch("winplay_save_${System.currentTimeMillis()}.zip")
                     },
-                    onLaunchGame = { game, openEditor -> launchGame(game, openEditor) },
-                    onOpenExternalUrl = { url -> openUrl(url) },
+                    onLaunchGame = { game, openEditor, openCheats ->
+                        launchGame(game, openEditor, openCheats)
+                    },
                     onInstallApk = { apkFile ->
                         runCatching {
                             startActivity(viewModel.buildInstallApkIntent(apkFile))
                         }.onFailure { err ->
-                            viewModel.showStatus("Install failed: ${err.message}")
+                            viewModel.showStatus("Installer error: ${err.message}")
                         }
                     }
                 )
@@ -181,46 +197,52 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun launchGame(game: GameEntity, openLayoutEditor: Boolean = false) {
+    private fun launchGame(game: GameEntity, openLayoutEditor: Boolean = false, openCheatsDrawer: Boolean = false) {
         val engine = EngineType.byId(game.engineTypeId)
         val settings = viewModel.settings.value
 
-        // Flash hybrid mode: use external Ruffle plugin if user enabled preference & plugin is installed
-        if (engine == EngineType.FLASH_SWF && settings.preferExternalFlashPlugin && !openLayoutEditor) {
-            val flashPlugin = viewModel.findInstalledPluginFor(game)
-            if (flashPlugin != null) {
-                launchExternalPlugin(game, flashPlugin)
-                return
+        // 1. Built-In Web Engine OR Downloaded In-App Ren'Py 8/7 WASM Runtime Pack!
+        if (viewModel.canLaunchInAppEngine(game)) {
+            // Optional external Flash APK override if user toggled it
+            if (engine == EngineType.FLASH_SWF && settings.preferExternalFlashPlugin && !openLayoutEditor && !openCheatsDrawer) {
+                val extFlash = viewModel.findInstalledPluginFor(game)
+                if (extFlash != null && !extFlash.isInAppRuntimePack) {
+                    launchPluginOrCompanion(game, extFlash)
+                    return
+                }
             }
+            if (settings.autoBackupSavesOnLaunch && !openLayoutEditor) {
+                viewModel.createSaveSnapshot(game, "Auto-Backup Before Play")
+            }
+            startActivity(GameRunnerActivity.createIntent(this, game.id, openLayoutEditor, openCheatsDrawer))
+            return
         }
 
-        when (engine.backend) {
-            ExecutionBackend.BUILTIN_WEBVIEW -> {
-                if (settings.autoBackupSavesOnLaunch && !openLayoutEditor) {
-                    viewModel.createSaveSnapshot(game, "Auto-Backup Before Play")
-                }
-                startActivity(GameRunnerActivity.createIntent(this, game.id, openLayoutEditor))
+        // 2. External Plugin APK or Companion Native Engine App
+        if (engine.backend == ExecutionBackend.EXTERNAL_PLUGIN) {
+            val installed = viewModel.findInstalledPluginFor(game)
+            if (installed != null) {
+                launchPluginOrCompanion(game, installed)
+            } else {
+                viewModel.showStatus("Tap Plugin Hub to download ${engine.displayName} directly in-app!")
             }
-            ExecutionBackend.EXTERNAL_PLUGIN -> {
-                val installed = viewModel.findInstalledPluginFor(game)
-                if (installed != null) {
-                    launchExternalPlugin(game, installed)
-                } else {
-                    viewModel.showStatus("Engine plugin required for ${engine.displayName}. Install it in Plugin Hub.")
-                }
-            }
-            ExecutionBackend.WINDOWS_HANDOFF -> {
-                val containers = viewModel.windowsContainers.value
-                if (containers.isNotEmpty()) {
-                    viewModel.launchWindowsHandoff(containers.first().packageName, game)
-                } else {
-                    viewModel.showStatus("Install Winlator, GameHub, or Mobox to run compiled Windows .exe games.")
-                }
-            }
+            return
+        }
+
+        // 3. Windows PE .exe Handoff
+        val containers = viewModel.windowsContainers.value
+        if (containers.isNotEmpty()) {
+            viewModel.launchWindowsHandoff(containers.first().packageName, game)
+        } else {
+            viewModel.showStatus("Install Winlator, GameHub, or Mobox to launch Windows .exe games.")
         }
     }
 
-    private fun launchExternalPlugin(game: GameEntity, plugin: com.winplay.core.plugin.InstalledPluginInfo) {
+    private fun launchPluginOrCompanion(game: GameEntity, plugin: InstalledPluginInfo) {
+        if (plugin.isCompanionStandaloneApp) {
+            viewModel.launchCompanionEngineApp(plugin, game)
+            return
+        }
         lifecycleScope.launch {
             val intent = viewModel.buildExternalPluginIntent(game, plugin)
             activePluginSessionGame = game.id to game.engineTypeId
@@ -228,18 +250,13 @@ class MainActivity : ComponentActivity() {
                 pluginSessionLauncher.launch(intent)
             }.onFailure { err ->
                 activePluginSessionGame = null
-                viewModel.showStatus("Failed to start plugin ${plugin.displayName}: ${err.message}")
+                viewModel.showStatus("Could not launch ${plugin.displayName}: ${err.message}")
             }
         }
     }
 
-    private fun checkAllFilesAccess(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            Environment.isExternalStorageManager()
-        } else {
-            true
-        }
-    }
+    private fun checkAllFilesAccess(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Environment.isExternalStorageManager() else true
 
     private fun requestAllFilesAccess() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -252,24 +269,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openUrl(url: String) {
-        if (url.isBlank()) return
-        runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
         }
-    }
-
-    private fun queryDisplayName(uri: Uri): String? {
-        return runCatching {
-            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
-            }
-        }.getOrNull()
-    }
+    }.getOrNull()
 }
 
 @Composable
-private fun WinPlayRootShell(
+private fun AetherConsoleRootShell(
     viewModel: WinPlayViewModel,
     gamepadMonitor: ConnectedGamepadMonitor,
     hasAllFilesAccess: Boolean,
@@ -277,11 +285,11 @@ private fun WinPlayRootShell(
     onPickSingleGameFolder: () -> Unit,
     onPickLibraryParentFolder: () -> Unit,
     onPickZipArchive: () -> Unit,
+    onPickCustomCover: (String) -> Unit,
     onPickModFolder: (String) -> Unit,
     onPickImportSaveZip: (GameEntity) -> Unit,
     onPickExportSnapshot: (SaveSnapshotEntity) -> Unit,
-    onLaunchGame: (GameEntity, Boolean) -> Unit,
-    onOpenExternalUrl: (String) -> Unit,
+    onLaunchGame: (GameEntity, Boolean, Boolean) -> Unit,
     onInstallApk: (java.io.File) -> Unit
 ) {
     val games by viewModel.games.collectAsState()
@@ -301,160 +309,199 @@ private fun WinPlayRootShell(
 
     var currentTab by remember { mutableIntStateOf(0) }
     var selectedGameId by remember { mutableStateOf<String?>(null) }
-    val snackbarHostState = remember { SnackbarHostState() }
 
+    // Auto-dismiss sleek top toast after 4.2s
     LaunchedEffect(statusMsg) {
-        statusMsg?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+        if (!statusMsg.isNullOrBlank()) {
+            delay(4200L)
             viewModel.clearStatusMessage()
         }
     }
 
+    // Handle completed direct in-app Runtime Pack installs & APK installs!
     LaunchedEffect(downloadState) {
         when (val st = downloadState) {
-            is PluginDownloadState.ReadyToInstall -> {
+            is PluginDownloadState.InstalledRuntimePackReady -> {
+                viewModel.showStatus("${st.displayName} installed & ready! (SHA256 ${st.sha256Short})")
+                viewModel.resetDownloadState()
+            }
+            is PluginDownloadState.ReadyToInstallApk -> {
+                viewModel.showStatus("Verified APK (SHA256 ${st.sha256Short}) — launching installer...")
                 onInstallApk(st.apkFile)
                 viewModel.resetDownloadState()
             }
-            is PluginDownloadState.OpenReleasePage -> {
-                snackbarHostState.showSnackbar(st.reason)
-                onOpenExternalUrl(st.url)
-                viewModel.resetDownloadState()
-            }
             is PluginDownloadState.Failed -> {
-                snackbarHostState.showSnackbar(st.message)
+                viewModel.showStatus(st.message)
                 viewModel.resetDownloadState()
             }
             else -> Unit
         }
     }
 
-    val activeDetailGame = selectedGameId?.let { id -> games.firstOrNull { it.id == id } }
-
-    if (activeDetailGame != null) {
-        val mods by viewModel.observeModsForGame(activeDetailGame.id).collectAsState(initial = emptyList())
-        val snaps by viewModel.observeSnapshotsForGame(activeDetailGame.id).collectAsState(initial = emptyList())
-        val crashes by viewModel.observeCrashLogs(activeDetailGame.id).collectAsState(initial = emptyList())
-
-        GameDetailScreen(
-            game = activeDetailGame,
-            mods = mods,
-            snapshots = snaps,
-            crashLogs = crashes,
-            matchingInstalledPlugin = viewModel.findInstalledPluginFor(activeDetailGame),
-            matchingCatalogPlugin = viewModel.findCatalogPluginFor(activeDetailGame),
-            windowsContainers = windowsContainers,
-            onBack = { selectedGameId = null },
-            onPlay = { onLaunchGame(activeDetailGame, false) },
-            onOpenPluginHub = {
-                selectedGameId = null
-                currentTab = 1
-            },
-            onLaunchWindowsContainer = { pkg -> viewModel.launchWindowsHandoff(pkg, activeDetailGame) },
-            onOpenVisualLayoutEditor = { onLaunchGame(activeDetailGame, true) },
-            onSaveGamepadProfile = { prof -> viewModel.updateGamepadProfile(activeDetailGame.id, prof) },
-            onUpdatePerfProfile = { perf -> viewModel.updatePerfProfile(activeDetailGame.id, perf) },
-            onToggleDebugMode = { dbg -> viewModel.updateDebugMode(activeDetailGame, dbg) },
-            onAddMod = { onPickModFolder(activeDetailGame.id) },
-            onToggleMod = { id, en -> viewModel.setModEnabled(id, en) },
-            onMoveMod = { idx, up -> viewModel.moveModPriority(mods, idx, up) },
-            onDeleteMod = { id -> viewModel.deleteMod(id) },
-            onCreateSnapshot = { viewModel.createSaveSnapshot(activeDetailGame) },
-            onRestoreSnapshot = { s -> viewModel.restoreSaveSnapshot(activeDetailGame, s) },
-            onExportSnapshot = onPickExportSnapshot,
-            onImportSaveZip = { onPickImportSaveZip(activeDetailGame) },
-            onDeleteSnapshot = { s -> viewModel.deleteSnapshot(s) },
-            onClearCrashLogs = { viewModel.clearCrashLogs(activeDetailGame.id) },
-            onDeleteGame = {
-                viewModel.deleteGame(activeDetailGame.id)
-                selectedGameId = null
-            }
+    val destinations = remember {
+        listOf(
+            DockDestination(0, "Library", Icons.Rounded.SportsEsports, WinPlayColors.PlasmaCyan),
+            DockDestination(1, "Hub", Icons.Rounded.Extension, WinPlayColors.HyperViolet),
+            DockDestination(2, "Cheats", Icons.Rounded.Bolt, WinPlayColors.CheatGold),
+            DockDestination(3, "Vault", Icons.Rounded.Inventory2, WinPlayColors.NeonMint),
+            DockDestination(4, "Config", Icons.Rounded.Settings, WinPlayColors.ElectricBlue)
         )
-        return
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = currentTab == 0,
-                    onClick = { currentTab = 0 },
-                    icon = { Icon(Icons.Rounded.SportsEsports, contentDescription = null) },
-                    label = { Text("Library") }
-                )
-                NavigationBarItem(
-                    selected = currentTab == 1,
-                    onClick = { currentTab = 1 },
-                    icon = { Icon(Icons.Rounded.Extension, contentDescription = null) },
-                    label = { Text("Plugin Hub") }
-                )
-                NavigationBarItem(
-                    selected = currentTab == 2,
-                    onClick = { currentTab = 2 },
-                    icon = { Icon(Icons.Rounded.Inventory2, contentDescription = null) },
-                    label = { Text("Vault") }
-                )
-                NavigationBarItem(
-                    selected = currentTab == 3,
-                    onClick = { currentTab = 3 },
-                    icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                    label = { Text("Settings") }
-                )
-            }
-        }
-    ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            when (currentTab) {
-                0 -> LibraryScreen(
-                    games = games,
-                    searchQuery = searchQuery,
-                    engineFilter = engineFilter,
-                    hasAllFilesAccess = hasAllFilesAccess,
-                    onSearchChange = viewModel::setSearchQuery,
-                    onEngineFilterChange = viewModel::setEngineFilter,
-                    onRequestAllFilesAccess = onRequestAllFilesAccess,
-                    onPickSingleGameFolder = onPickSingleGameFolder,
-                    onPickLibraryParentFolder = onPickLibraryParentFolder,
-                    onPickZipArchive = onPickZipArchive,
-                    onOpenGameDetail = { g -> selectedGameId = g.id },
-                    onQuickPlay = { g -> onLaunchGame(g, false) },
-                    onToggleFavorite = viewModel::toggleFavorite
-                )
-                1 -> PluginHubScreen(
-                    items = hubItems,
-                    installedPlugins = installedPlugins,
-                    hubOnline = hubOnline,
-                    loading = hubLoading,
-                    downloadState = downloadState,
-                    onRefresh = viewModel::refreshEnvironment,
-                    onDownloadPlugin = viewModel::downloadPlugin,
-                    onOpenUrl = onOpenExternalUrl
-                )
-                2 -> SavesAndModsScreen(
-                    games = games,
-                    snapshots = allSnapshots,
-                    mods = allMods,
-                    onRestoreSnapshot = { g, s -> viewModel.restoreSaveSnapshot(g, s) },
-                    onExportSnapshot = onPickExportSnapshot,
-                    onDeleteSnapshot = viewModel::deleteSnapshot,
-                    onToggleMod = viewModel::setModEnabled,
-                    onDeleteMod = viewModel::deleteMod
-                )
-                3 -> SettingsScreen(
-                    settings = settings,
-                    hasAllFilesAccess = hasAllFilesAccess,
-                    connectedControllers = controllers,
+    val activeDetailGame = selectedGameId?.let { id -> games.firstOrNull { it.id == id } }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 1. Live GPU Atmospheric Obsidian Plasma Canvas
+        WinPlayAtmosphericCanvas(
+            animate = settings.ambientAnimations,
+            darkTheme = settings.darkTheme
+        )
+
+        // 2. Smooth Animated Screen Router (Zero Nested Scaffolds!)
+        AnimatedContent(
+            targetState = activeDetailGame?.id ?: "tab_$currentTab",
+            transitionSpec = {
+                fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+            },
+            label = "screen_router"
+        ) { target ->
+            if (activeDetailGame != null && target == activeDetailGame.id) {
+                val mods by viewModel.observeModsForGame(activeDetailGame.id).collectAsState(initial = emptyList())
+                val snaps by viewModel.observeSnapshotsForGame(activeDetailGame.id).collectAsState(initial = emptyList())
+                val crashes by viewModel.observeCrashLogs(activeDetailGame.id).collectAsState(initial = emptyList())
+
+                GameDetailScreen(
+                    game = activeDetailGame,
+                    mods = mods,
+                    snapshots = snaps,
+                    crashLogs = crashes,
+                    canLaunchInApp = viewModel.canLaunchInAppEngine(activeDetailGame),
+                    matchingInstalledPlugin = viewModel.findInstalledPluginFor(activeDetailGame),
+                    matchingCatalogPlugin = viewModel.findCatalogPluginFor(activeDetailGame),
                     windowsContainers = windowsContainers,
-                    onRequestAllFilesAccess = onRequestAllFilesAccess,
-                    onDarkThemeChange = viewModel::setDarkTheme,
-                    onDynamicMaterialYouChange = viewModel::setDynamicMaterialYou,
-                    onDefaultFpsHudChange = viewModel::setDefaultShowFpsHud,
-                    onAutoBackupChange = viewModel::setAutoBackupSavesOnLaunch,
-                    onPreferExternalFlashChange = viewModel::setPreferExternalFlashPlugin,
-                    onSaveHubUrl = viewModel::setHubManifestUrl
+                    onBack = { selectedGameId = null },
+                    onPlay = { openCheats -> onLaunchGame(activeDetailGame, false, openCheats) },
+                    onDownloadRecommendedPlugin = { entry ->
+                        viewModel.downloadPlugin(entry)
+                        selectedGameId = null
+                        currentTab = 1
+                    },
+                    onOpenPluginHub = {
+                        selectedGameId = null
+                        currentTab = 1
+                    },
+                    onLaunchWindowsContainer = { pkg -> viewModel.launchWindowsHandoff(pkg, activeDetailGame) },
+                    onOpenVisualLayoutEditor = { onLaunchGame(activeDetailGame, true, false) },
+                    onPickCustomCover = { onPickCustomCover(activeDetailGame.id) },
+                    onRenameTitle = { newName -> viewModel.updateGameTitle(activeDetailGame, newName) },
+                    onSaveGamepadProfile = { prof -> viewModel.updateGamepadProfile(activeDetailGame.id, prof) },
+                    onUpdatePerfProfile = { perf -> viewModel.updatePerfProfile(activeDetailGame.id, perf) },
+                    onUpdateCheatProfile = { cheat -> viewModel.updateCheatProfile(activeDetailGame.id, cheat) },
+                    onToggleDebugMode = { dbg -> viewModel.updateDebugMode(activeDetailGame, dbg) },
+                    onAddMod = { onPickModFolder(activeDetailGame.id) },
+                    onToggleMod = { id, en -> viewModel.setModEnabled(id, en) },
+                    onMoveMod = { idx, up -> viewModel.moveModPriority(mods, idx, up) },
+                    onDeleteMod = { id -> viewModel.deleteMod(id) },
+                    onCreateSnapshot = { viewModel.createSaveSnapshot(activeDetailGame) },
+                    onRestoreSnapshot = { s -> viewModel.restoreSaveSnapshot(activeDetailGame, s) },
+                    onExportSnapshot = onPickExportSnapshot,
+                    onImportSaveZip = { onPickImportSaveZip(activeDetailGame) },
+                    onDeleteSnapshot = { s -> viewModel.deleteSnapshot(s) },
+                    onClearCrashLogs = { viewModel.clearCrashLogs(activeDetailGame.id) },
+                    onDeleteGame = {
+                        viewModel.deleteGame(activeDetailGame.id)
+                        selectedGameId = null
+                    }
                 )
+            } else {
+                when (currentTab) {
+                    0 -> LibraryScreen(
+                        games = games,
+                        installedRuntimeCount = installedPlugins.size,
+                        searchQuery = searchQuery,
+                        engineFilter = engineFilter,
+                        gridView = settings.libraryGridView,
+                        sortMode = settings.librarySortMode,
+                        hasAllFilesAccess = hasAllFilesAccess,
+                        onSearchChange = viewModel::setSearchQuery,
+                        onEngineFilterChange = viewModel::setEngineFilter,
+                        onToggleGridView = viewModel::setLibraryGridView,
+                        onSortModeChange = viewModel::setLibrarySortMode,
+                        onRequestAllFilesAccess = onRequestAllFilesAccess,
+                        onPickSingleGameFolder = onPickSingleGameFolder,
+                        onPickLibraryParentFolder = onPickLibraryParentFolder,
+                        onPickZipArchive = onPickZipArchive,
+                        onOpenGameDetail = { g -> selectedGameId = g.id },
+                        onQuickPlay = { g -> onLaunchGame(g, false, false) },
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onOpenCheatsTab = { currentTab = 2 }
+                    )
+                    1 -> PluginHubScreen(
+                        items = hubItems,
+                        installedPlugins = installedPlugins,
+                        hubOnline = hubOnline,
+                        loading = hubLoading,
+                        downloadState = downloadState,
+                        onRefresh = viewModel::refreshEnvironment,
+                        onDownloadPlugin = viewModel::downloadPlugin,
+                        onCancelDownload = viewModel::cancelActiveDownload,
+                        onUninstallRuntimePack = viewModel::uninstallRuntimePack
+                    )
+                    2 -> CheatEngineScreen(
+                        games = games,
+                        globalPreset = settings.globalCheatProfile,
+                        onUpdateGlobalPreset = viewModel::setGlobalCheatProfile,
+                        onUpdateGameCheat = viewModel::updateCheatProfile,
+                        onApplyPresetToAllGames = viewModel::applyCheatToAllGames,
+                        onLaunchWithCheats = { g -> onLaunchGame(g, false, true) }
+                    )
+                    3 -> SavesAndModsScreen(
+                        games = games,
+                        snapshots = allSnapshots,
+                        mods = allMods,
+                        onRestoreSnapshot = { g, s -> viewModel.restoreSaveSnapshot(g, s) },
+                        onExportSnapshot = onPickExportSnapshot,
+                        onDeleteSnapshot = viewModel::deleteSnapshot,
+                        onToggleMod = viewModel::setModEnabled,
+                        onDeleteMod = viewModel::deleteMod
+                    )
+                    4 -> SettingsScreen(
+                        settings = settings,
+                        hasAllFilesAccess = hasAllFilesAccess,
+                        connectedControllers = controllers,
+                        windowsContainers = windowsContainers,
+                        onRequestAllFilesAccess = onRequestAllFilesAccess,
+                        onDarkThemeChange = viewModel::setDarkTheme,
+                        onDynamicMaterialYouChange = viewModel::setDynamicMaterialYou,
+                        onAmbientAnimationsChange = viewModel::setAmbientAnimations,
+                        onDefaultFpsHudChange = viewModel::setDefaultShowFpsHud,
+                        onAutoBackupChange = viewModel::setAutoBackupSavesOnLaunch,
+                        onPreferExternalFlashChange = viewModel::setPreferExternalFlashPlugin,
+                        onSaveHubUrl = viewModel::setHubManifestUrl
+                    )
+                }
             }
         }
+
+        // 3. Detached Floating Console Dock (smoothly hides inside GameDetail)
+        AnimatedVisibility(
+            visible = activeDetailGame == null,
+            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            WinPlayFloatingDock(
+                destinations = destinations,
+                selectedIndex = currentTab,
+                onSelect = { idx -> currentTab = idx }
+            )
+        }
+
+        // 4. Non-Overlapping Top Neo-Glass Status Toast
+        WinPlayTopToast(
+            message = statusMsg,
+            onDismiss = viewModel::clearStatusMessage,
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
     }
 }

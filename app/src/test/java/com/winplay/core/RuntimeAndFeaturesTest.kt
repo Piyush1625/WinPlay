@@ -1,14 +1,23 @@
 package com.winplay.core
 
 import com.winplay.core.plugin.InstalledPluginInfo
+import com.winplay.core.plugin.PluginHubRepository
 import com.winplay.core.plugin.PluginVersionMatcher
+import com.winplay.core.plugin.RuntimePackManager
 import com.winplay.core.plugin.Sha256Verifier
 import com.winplay.core.runtime.GamepadEventProcessor
 import com.winplay.core.runtime.LocalGameServer
 import com.winplay.core.runtime.ModOverlayVfs
+import com.winplay.core.runtime.NodeJsPolyfillBridge
+import com.winplay.core.runtime.RenPyWebPackBuilder
 import com.winplay.core.saves.SaveBackupManager
 import com.winplay.core.scanner.EngineType
+import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
+import com.winplay.sdk.WinPlayPerformanceProfile
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -168,5 +177,68 @@ class RuntimeAndFeaturesTest {
         assertTrue(Sha256Verifier.matches(testFile, expectedHash))
         assertFalse(Sha256Verifier.matches(testFile, "0".repeat(64)))
         assertFalse(Sha256Verifier.matches(testFile, "PENDING_RELEASE_BUILD"))
+    }
+
+    @Test
+    fun runtimePackManagerInstallsUnwrapsWebDirAndDirectManifestHasZeroBlankUrls() {
+        val runtimesDir = tempFolder.newFolder("runtimes")
+        val mgr = RuntimePackManager(runtimesDir)
+
+        val fakePackZip = File(tempFolder.root, "renpy-8.3.7-web.zip")
+        ZipOutputStream(FileOutputStream(fakePackZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("web/index.html"))
+            zos.write("<html><head></head></html>".toByteArray())
+            zos.closeEntry()
+            zos.putNextEntry(ZipEntry("web/renpy.wasm"))
+            zos.write(byteArrayOf(0, 97, 115, 109))
+            zos.closeEntry()
+        }
+
+        assertTrue(RuntimePackManager.isValidZipOrApkFile(fakePackZip))
+        val installRes = mgr.installFromZip(
+            zipFile = fakePackZip,
+            pluginId = "renpy83",
+            engineId = "renpy_8",
+            displayName = "Ren'Py 8.3 Pack",
+            versionName = "8.3.7",
+            versionCode = 837,
+            sha256 = Sha256Verifier.computeSha256Hex(fakePackZip)
+        )
+        assertTrue(installRes.isSuccess)
+        val installedDir = mgr.getRuntimeDir("renpy_8")
+        assertNotNull(installedDir)
+        assertTrue(File(installedDir!!, "index.html").isFile)
+        assertTrue(File(installedDir, "renpy.wasm").isFile)
+        assertEquals(1, mgr.listInstalledPacks().size)
+
+        // Verify direct manifest has ZERO empty URLs so Hub never redirects to browser!
+        val manifest = PluginHubRepository.EMBEDDED_DIRECT_MANIFEST
+        assertTrue(manifest.plugins.size >= 8)
+        assertTrue(manifest.plugins.all { it.apkUrl.startsWith("https://") })
+        assertTrue(manifest.plugins.any { it.packageType == "RUNTIME_PACK" })
+        assertTrue(manifest.plugins.any { it.packageType == "APK_PLUGIN" })
+    }
+
+    @Test
+    fun renPyPackBuilderAndUniversalCheatShimGenerateValidOutputs() {
+        val gameRoot = tempFolder.newFolder("vn_root")
+        File(gameRoot, "game/script.rpy").apply { parentFile?.mkdirs(); writeText("label start:\n  'Hi'") }
+        val modDir = tempFolder.newFolder("vn_mod")
+        File(modDir, "game/script.rpy").apply { parentFile?.mkdirs(); writeText("label start:\n  'Modded'") }
+        val cacheDir = tempFolder.newFolder("vn_cache")
+
+        val packed = RenPyWebPackBuilder.buildOrReuseGameZip("g1", gameRoot, listOf(modDir), cacheDir)
+        assertTrue(packed.isSuccess)
+        assertTrue(packed.getOrThrow().length() > 0L)
+
+        val shim = NodeJsPolyfillBridge.buildInjectedShimJs(
+            WinPlayPerformanceProfile(),
+            WinPlayCheatProfile(masterEnabled = true, moneyCheat = true, unlimitedLife = true, unlimitedGold = true)
+        )
+        assertTrue(shim.contains("__winplayUpdateCheats"))
+        assertTrue(shim.contains("__winplayTriggerCheatAction"))
+        assertTrue(shim.contains("unlimitedLife"))
+        assertTrue(shim.contains("unlimitedGold"))
+        assertTrue(shim.contains("renpy_exec"))
     }
 }

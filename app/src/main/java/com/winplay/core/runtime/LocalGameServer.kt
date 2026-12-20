@@ -1,5 +1,6 @@
 package com.winplay.core.runtime
 
+import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayPerformanceProfile
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -21,42 +22,46 @@ import java.net.ServerSocket
 import java.net.URLEncoder
 
 /**
- * Embedded Ktor 3.0 CIO Local HTTP Game Server for WinPlay's Built-In Universal Web Engine.
+ * Embedded Ktor 3.0 CIO Local HTTP Game Server for WinPlay's Universal Web & WASM Engine.
  *
- * Capabilities:
- * - Serves RPG Maker MV/MZ, HTML5, Twine, TyranoBuilder, Unity WebGL, and Flash `.swf` assets
- *   over `http://127.0.0.1:<ephemeralPort>/`, completely bypassing Android WebView `file://` CORS blocks.
- * - Routes every request through [ModOverlayVfs] for case-insensitive lookup & non-destructive Mods.
- * - Injects `<script src="/__winplay/shim.js"></script>` into entry HTML so synchronous `nw.js`/`fs`
- *   polyfills and the Live RPG Inspector load before engine boot scripts.
- * - Emits `COOP` / `COEP` headers for `SharedArrayBuffer` / WebAssembly threads (Unity WebGL / Godot Web).
- * - Automatically sends `Content-Encoding: br` or `gzip` for pre-compressed Unity WebGL assets.
- * - Supports HTTP `Range` streaming (`206 Partial Content`) for smooth audio & video playback.
+ * Supports:
+ * - RPG Maker MV/MZ (with synchronous `nw.js`/`fs` polyfill & live cheats)
+ * - HTML5 / Twine / TyranoBuilder / Unity WebGL (COOP/COEP + `.br`/`.gz` + Range streaming)
+ * - Ren'Py 8.x & 7.x via In-App Downloaded WebAssembly Runtime Packs (`renpy.wasm` + `/game.zip`)
+ * - Adobe Flash `.swf` via Offline Self-Hosted Ruffle WASM Pack (or online fallback)
  */
 class LocalGameServer(
     private val vfs: ModOverlayVfs,
     private val entryRelativePath: String,
     private val isFlashSwf: Boolean,
-    private val perfProfile: WinPlayPerformanceProfile
+    private val perfProfile: WinPlayPerformanceProfile,
+    private val initialCheatProfile: WinPlayCheatProfile = WinPlayCheatProfile(),
+    private val runtimePackDir: File? = null,
+    private val renpyGameZip: File? = null
 ) {
     private var server: EmbeddedServer<CIOApplicationEngine, CIOApplicationEngine.Configuration>? = null
     private var boundPort: Int = 0
+
+    private val isRenPyWasmMode: Boolean
+        get() = runtimePackDir != null && renpyGameZip != null && File(runtimePackDir, "index.html").isFile
+
+    private val hasOfflineRuffle: Boolean
+        get() = isFlashSwf && runtimePackDir != null && File(runtimePackDir, "ruffle.js").isFile
 
     val baseUrl: String
         get() = "http://127.0.0.1:$boundPort"
 
     val launchUrl: String
-        get() = if (isFlashSwf) {
-            "$baseUrl/__winplay/flash.html"
-        } else {
-            val cleanEntry = entryRelativePath.trimStart('/')
-            "$baseUrl/$cleanEntry"
+        get() = when {
+            isRenPyWasmMode -> "$baseUrl/index.html"
+            isFlashSwf -> "$baseUrl/__winplay/flash.html"
+            else -> "$baseUrl/${entryRelativePath.trimStart('/')}"
         }
 
     fun start(): String {
         if (server != null) return launchUrl
         boundPort = ServerSocket(0).use { it.localPort }
-        val shimJs = NodeJsPolyfillBridge.buildInjectedShimJs(perfProfile)
+        val shimJs = NodeJsPolyfillBridge.buildInjectedShimJs(perfProfile, initialCheatProfile)
         val normalizedEntry = entryRelativePath.trimStart('/').lowercase()
 
         val engine = embeddedServer(CIO, port = boundPort, host = "127.0.0.1") {
@@ -67,13 +72,48 @@ class LocalGameServer(
                 }
 
                 get("/__winplay/flash.html") {
-                    applySecurityHeaders(call, enableCoep = false)
+                    applySecurityHeaders(call, enableCoep = hasOfflineRuffle)
                     val encodedSwf = URLEncoder.encode(entryRelativePath.trimStart('/'), "UTF-8")
                         .replace("+", "%20")
-                    call.respondText(buildFlashWrapperHtml(encodedSwf), ContentType.Text.Html)
+                    call.respondText(
+                        buildFlashWrapperHtml(encodedSwf, useOfflineRuffle = hasOfflineRuffle),
+                        ContentType.Text.Html
+                    )
+                }
+
+                // Serve offline Ruffle WASM runtime files when installed in-app
+                get("/__winplay/runtime/{path...}") {
+                    val dir = runtimePackDir
+                    val rel = call.parameters.getAll("path").orEmpty().joinToString("/")
+                    val target = dir?.let { resolveSafeFile(it, rel) }
+                    if (target == null || !target.isFile) {
+                        call.respond(HttpStatusCode.NotFound, "Runtime asset not found: $rel")
+                        return@get
+                    }
+                    applySecurityHeaders(call, enableCoep = hasOfflineRuffle)
+                    serveStaticFile(call, target)
+                }
+
+                // Serve Ren'Py WebAssembly game.zip stream directly from fast local cache
+                get("/game.zip") {
+                    val zip = renpyGameZip
+                    if (zip == null || !zip.isFile) {
+                        call.respond(HttpStatusCode.NotFound, "Ren'Py game.zip not mounted")
+                        return@get
+                    }
+                    applySecurityHeaders(call, enableCoep = true)
+                    call.response.header(HttpHeaders.ContentLength, zip.length().toString())
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    call.respondOutputStream(ContentType.Application.Zip, HttpStatusCode.OK) {
+                        zip.inputStream().buffered(128 * 1024).use { it.copyTo(this) }
+                    }
                 }
 
                 get("/") {
+                    if (isRenPyWasmMode) {
+                        serveHtmlWithShim(call, File(runtimePackDir!!, "index.html"), enableCoep = true)
+                        return@get
+                    }
                     val targetFile = vfs.resolve(entryRelativePath) ?: vfs.resolve("index.html")
                     if (targetFile == null) {
                         call.respond(HttpStatusCode.NotFound, "Entry file not found: $entryRelativePath")
@@ -85,6 +125,21 @@ class LocalGameServer(
                 get("/{path...}") {
                     val segments = call.parameters.getAll("path").orEmpty()
                     val relPath = segments.joinToString("/")
+
+                    // In Ren'Py WASM mode, check the downloaded Ren'Py runtime pack first
+                    if (isRenPyWasmMode) {
+                        val runtimeFile = resolveSafeFile(runtimePackDir!!, relPath)
+                        if (runtimeFile != null && runtimeFile.isFile) {
+                            applySecurityHeaders(call, enableCoep = true)
+                            if (runtimeFile.extension.equals("html", true)) {
+                                serveHtmlWithShim(call, runtimeFile, enableCoep = true)
+                            } else {
+                                serveStaticFile(call, runtimeFile)
+                            }
+                            return@get
+                        }
+                    }
+
                     val targetFile = vfs.resolve(relPath)
                     if (targetFile == null || !targetFile.isFile) {
                         call.respond(HttpStatusCode.NotFound, "Not found: $relPath")
@@ -98,26 +153,7 @@ class LocalGameServer(
                         return@get
                     }
 
-                    val (contentType, contentEncoding) = detectMimeAndEncoding(targetFile.name)
-                    if (contentEncoding != null) {
-                        call.response.header(HttpHeaders.ContentEncoding, contentEncoding)
-                    }
-                    call.response.header(HttpHeaders.AcceptRanges, "bytes")
-                    call.response.header(HttpHeaders.CacheControl, "no-store")
-
-                    val rangeHeader = call.request.headers[HttpHeaders.Range]
-                    if (rangeHeader != null && rangeHeader.startsWith("bytes=") && contentEncoding == null) {
-                        serveByteRange(call, targetFile, rangeHeader, contentType)
-                    } else if (targetFile.length() <= 512 * 1024L) {
-                        call.respondBytes(targetFile.readBytes(), contentType, HttpStatusCode.OK)
-                    } else {
-                        call.response.header(HttpHeaders.ContentLength, targetFile.length().toString())
-                        call.respondOutputStream(contentType, HttpStatusCode.OK) {
-                            targetFile.inputStream().buffered(64 * 1024).use { input ->
-                                input.copyTo(this)
-                            }
-                        }
-                    }
+                    serveStaticFile(call, targetFile)
                 }
             }
         }
@@ -129,6 +165,41 @@ class LocalGameServer(
     fun stop() {
         runCatching { server?.stop(gracePeriodMillis = 200, timeoutMillis = 1000) }
         server = null
+    }
+
+    private suspend fun serveStaticFile(
+        call: io.ktor.server.application.ApplicationCall,
+        targetFile: File
+    ) {
+        val (contentType, contentEncoding) = detectMimeAndEncoding(targetFile.name)
+        if (contentEncoding != null) {
+            call.response.header(HttpHeaders.ContentEncoding, contentEncoding)
+        }
+        call.response.header(HttpHeaders.AcceptRanges, "bytes")
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+
+        val rangeHeader = call.request.headers[HttpHeaders.Range]
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=") && contentEncoding == null) {
+            serveByteRange(call, targetFile, rangeHeader, contentType)
+        } else if (targetFile.length() <= 512 * 1024L) {
+            call.respondBytes(targetFile.readBytes(), contentType, HttpStatusCode.OK)
+        } else {
+            call.response.header(HttpHeaders.ContentLength, targetFile.length().toString())
+            call.respondOutputStream(contentType, HttpStatusCode.OK) {
+                targetFile.inputStream().buffered(64 * 1024).use { input ->
+                    input.copyTo(this)
+                }
+            }
+        }
+    }
+
+    private fun resolveSafeFile(root: File, rawRel: String): File? {
+        val clean = ModOverlayVfs.normalizeRelativePath(rawRel) ?: return null
+        if (clean.isEmpty()) return null
+        val canonRoot = runCatching { root.canonicalPath }.getOrNull() ?: return null
+        val candidate = File(root, clean)
+        val canonCand = runCatching { candidate.canonicalPath }.getOrNull() ?: return null
+        return if (canonCand.startsWith(canonRoot) && candidate.isFile) candidate else null
     }
 
     private fun applySecurityHeaders(
@@ -145,9 +216,10 @@ class LocalGameServer(
 
     private suspend fun serveHtmlWithShim(
         call: io.ktor.server.application.ApplicationCall,
-        htmlFile: File
+        htmlFile: File,
+        enableCoep: Boolean = perfProfile.enableCoopCoep
     ) {
-        applySecurityHeaders(call)
+        applySecurityHeaders(call, enableCoep = enableCoep)
         call.response.header(HttpHeaders.CacheControl, "no-store")
         val rawHtml = htmlFile.readText(Charsets.UTF_8)
         val shimTag = """<script src="/__winplay/shim.js"></script>"""
@@ -195,44 +267,51 @@ class LocalGameServer(
         }
     }
 
-    private fun buildFlashWrapperHtml(encodedSwfPath: String): String = """
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-          <meta charset="utf-8" />
-          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-          <script src="/__winplay/shim.js"></script>
-          <style>
-            html, body { margin:0; padding:0; width:100%; height:100%; background:#07090F; color:#E2E8F0; overflow:hidden; font-family:sans-serif; }
-            #stage { width:100vw; height:100vh; display:flex; align-items:center; justify-content:center; }
-            #fallback { display:none; max-width:460px; text-align:center; padding:24px; background:#101422; border-radius:16px; border:1px solid #22D3EE44; }
-          </style>
-        </head>
-        <body>
-          <div id="stage">
-            <div id="fallback">
-              <h3>Ruffle Flash Runtime</h3>
-              <p>Connect online to load Ruffle WebAssembly or install the offline <b>WinPlay Ruffle Plugin</b> from the Plugin Hub for native Rust/WebGPU Flash playback.</p>
-            </div>
-          </div>
-          <script src="https://unpkg.com/@ruffle-rs/ruffle"></script>
-          <script>
-            window.addEventListener('DOMContentLoaded', () => {
-              if (!window.RufflePlayer) {
-                document.getElementById('fallback').style.display = 'block';
-                return;
-              }
-              const ruffle = window.RufflePlayer.newest();
-              const player = ruffle.createPlayer();
-              player.style.width = '100vw';
-              player.style.height = '100vh';
-              document.getElementById('stage').appendChild(player);
-              player.load('/$encodedSwfPath');
-            });
-          </script>
-        </body>
-        </html>
-    """.trimIndent()
+    private fun buildFlashWrapperHtml(encodedSwfPath: String, useOfflineRuffle: Boolean): String {
+        val ruffleScriptSrc = if (useOfflineRuffle) {
+            "/__winplay/runtime/ruffle.js"
+        } else {
+            "https://unpkg.com/@ruffle-rs/ruffle"
+        }
+        return """
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+              <script src="/__winplay/shim.js"></script>
+              <style>
+                html, body { margin:0; padding:0; width:100%; height:100%; background:#050811; color:#E2E8F0; overflow:hidden; font-family:sans-serif; }
+                #stage { width:100vw; height:100vh; display:flex; align-items:center; justify-content:center; }
+                #fallback { display:none; max-width:460px; text-align:center; padding:24px; background:#0D1426; border-radius:20px; border:1px solid #00F0FF55; }
+              </style>
+            </head>
+            <body>
+              <div id="stage">
+                <div id="fallback">
+                  <h3>Offline Ruffle Flash Pack Recommended</h3>
+                  <p>Download the 10 MB <b>Ruffle Offline Flash WASM Pack</b> directly inside WinPlay's Plugin Hub to play Flash games 100% offline.</p>
+                </div>
+              </div>
+              <script src="$ruffleScriptSrc"></script>
+              <script>
+                window.addEventListener('DOMContentLoaded', () => {
+                  if (!window.RufflePlayer) {
+                    document.getElementById('fallback').style.display = 'block';
+                    return;
+                  }
+                  const ruffle = window.RufflePlayer.newest();
+                  const player = ruffle.createPlayer();
+                  player.style.width = '100vw';
+                  player.style.height = '100vh';
+                  document.getElementById('stage').appendChild(player);
+                  player.load('/$encodedSwfPath');
+                });
+              </script>
+            </body>
+            </html>
+        """.trimIndent()
+    }
 
     companion object {
         internal fun detectMimeAndEncoding(fileName: String): Pair<ContentType, String?> {
@@ -253,6 +332,8 @@ class LocalGameServer(
                 stripped.endsWith(".css") -> ContentType.Text.CSS
                 stripped.endsWith(".json") -> ContentType.Application.Json
                 stripped.endsWith(".wasm") -> ContentType.parse("application/wasm")
+                stripped.endsWith(".data") -> ContentType.Application.OctetStream
+                stripped.endsWith(".zip") -> ContentType.Application.Zip
                 stripped.endsWith(".png") -> ContentType.Image.PNG
                 stripped.endsWith(".jpg") || stripped.endsWith(".jpeg") -> ContentType.Image.JPEG
                 stripped.endsWith(".webp") -> ContentType.parse("image/webp")

@@ -7,10 +7,12 @@ import com.winplay.core.data.prefs.WinPlaySettingsStore
 import com.winplay.core.data.repo.GameLibraryRepository
 import com.winplay.core.plugin.PluginDiscoveryService
 import com.winplay.core.plugin.PluginHubRepository
+import com.winplay.core.plugin.RuntimePackManager
 import com.winplay.core.plugin.WindowsHandoffManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import java.io.File
 
 class WinPlayApp : Application() {
 
@@ -21,6 +23,8 @@ class WinPlayApp : Application() {
     lateinit var settingsStore: WinPlaySettingsStore
         private set
     lateinit var repository: GameLibraryRepository
+        private set
+    lateinit var runtimePacks: RuntimePackManager
         private set
     lateinit var pluginDiscovery: PluginDiscoveryService
         private set
@@ -34,8 +38,9 @@ class WinPlayApp : Application() {
         database = WinPlayDatabase.getInstance(this)
         settingsStore = WinPlaySettingsStore(this)
         repository = GameLibraryRepository(this, database)
-        pluginDiscovery = PluginDiscoveryService(this)
-        pluginHub = PluginHubRepository(this, pluginDiscovery)
+        runtimePacks = RuntimePackManager(File(filesDir, "winplay_runtimes"))
+        pluginDiscovery = PluginDiscoveryService(this, runtimePacks)
+        pluginHub = PluginHubRepository(this, pluginDiscovery, runtimePacks)
         windowsHandoff = WindowsHandoffManager(this)
     }
 

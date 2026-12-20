@@ -43,6 +43,10 @@ object WinPlayPluginHelper {
                 WinPlayContract.EXTRA_PERF_PROFILE,
                 WinPlayJson.encodeToString(WinPlayPerformanceProfile.serializer(), request.perfProfile)
             )
+            putExtra(
+                WinPlayContract.EXTRA_CHEAT_PROFILE,
+                WinPlayJson.encodeToString(WinPlayCheatProfile.serializer(), request.cheatProfile)
+            )
             putExtra(WinPlayContract.EXTRA_DEBUG_MODE, request.debugMode)
         }
     }
@@ -58,6 +62,7 @@ object WinPlayPluginHelper {
         val gamepadJson = intent.getStringExtra(WinPlayContract.EXTRA_GAMEPAD_PROFILE)
         val touchJson = intent.getStringExtra(WinPlayContract.EXTRA_TOUCH_LAYOUT)
         val perfJson = intent.getStringExtra(WinPlayContract.EXTRA_PERF_PROFILE)
+        val cheatJson = intent.getStringExtra(WinPlayContract.EXTRA_CHEAT_PROFILE)
 
         return WinPlayLaunchRequest(
             gameTitle = intent.getStringExtra(WinPlayContract.EXTRA_GAME_TITLE) ?: "Untitled Game",
@@ -76,6 +81,9 @@ object WinPlayPluginHelper {
             perfProfile = perfJson?.let {
                 runCatching { WinPlayJson.decodeFromString(WinPlayPerformanceProfile.serializer(), it) }.getOrNull()
             } ?: WinPlayPerformanceProfile(),
+            cheatProfile = cheatJson?.let {
+                runCatching { WinPlayJson.decodeFromString(WinPlayCheatProfile.serializer(), it) }.getOrNull()
+            } ?: WinPlayCheatProfile(),
             debugMode = intent.getBooleanExtra(WinPlayContract.EXTRA_DEBUG_MODE, false)
         )
     }

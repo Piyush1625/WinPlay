@@ -12,6 +12,7 @@ import com.winplay.core.scanner.DetectedGameSignature
 import com.winplay.core.scanner.EngineType
 import com.winplay.core.scanner.FolderFirstScanner
 import com.winplay.core.scanner.SafPathResolver
+import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayJson
 import com.winplay.sdk.WinPlayPerformanceProfile
@@ -140,6 +141,10 @@ class GameLibraryRepository(
             perfProfileJson = existing?.perfProfileJson ?: WinPlayJson.encodeToString(
                 WinPlayPerformanceProfile.serializer(),
                 WinPlayPerformanceProfile()
+            ),
+            cheatProfileJson = existing?.cheatProfileJson ?: WinPlayJson.encodeToString(
+                WinPlayCheatProfile.serializer(),
+                WinPlayCheatProfile()
             )
         )
         gameDao.upsert(entity)
@@ -174,6 +179,25 @@ class GameLibraryRepository(
         val current = gameDao.getById(gameId) ?: return
         val encoded = WinPlayJson.encodeToString(WinPlayPerformanceProfile.serializer(), profile)
         gameDao.update(current.copy(perfProfileJson = encoded))
+    }
+
+    suspend fun updateCheatProfile(gameId: String, profile: WinPlayCheatProfile) {
+        val current = gameDao.getById(gameId) ?: return
+        val encoded = WinPlayJson.encodeToString(WinPlayCheatProfile.serializer(), profile)
+        gameDao.update(current.copy(cheatProfileJson = encoded))
+    }
+
+    suspend fun updateCoverArtFromUri(gameId: String, imageUri: Uri): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val current = gameDao.getById(gameId) ?: error("Game not found")
+            val coversDir = File(context.filesDir, "winplay_covers").apply { mkdirs() }
+            val outFile = File(coversDir, "${gameId}_${System.currentTimeMillis()}.img")
+            context.contentResolver.openInputStream(imageUri)?.use { input ->
+                FileOutputStream(outFile).use { out -> input.copyTo(out, 32 * 1024) }
+            } ?: error("Cannot read selected image")
+            gameDao.update(current.copy(coverPath = outFile.absolutePath))
+            outFile.absolutePath
+        }
     }
 
     suspend fun deleteGame(gameId: String) {

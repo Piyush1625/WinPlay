@@ -15,20 +15,17 @@ data class InstalledPluginInfo(
     val apiVersion: Int,
     val supportedVersions: List<String>,
     val versionName: String,
-    val versionCode: Long
+    val versionCode: Long,
+    val isInAppRuntimePack: Boolean = false,
+    val isCompanionStandaloneApp: Boolean = false
 )
 
 /**
  * Pure-JVM testable engine version matcher shared between [PluginDiscoveryService]
- * (matching installed plugins) and [PluginHubRepository] (matching downloadable catalog entries).
+ * (matching installed plugins / runtime packs) and [PluginHubRepository] (catalog entries).
  */
 object PluginVersionMatcher {
 
-    /**
-     * Scores how well a plugin supporting [supportedVersions] matches [detectedVersion]
-     * (e.g. `detectedVersion = "renpy-8.3.2"` vs `supportedVersions = ["8.3", "8.2"]`).
-     * Returns `0` when the engineId does not match, or higher integer score for closer version matches.
-     */
     fun scoreMatch(
         requiredEngineId: String,
         detectedVersion: String,
@@ -39,7 +36,7 @@ object PluginVersionMatcher {
         val cleanDetected = extractNumericVersion(detectedVersion)
         if (supportedVersions.isEmpty()) return 10
 
-        var best = 5 // Engine ID matches even if version hint is unknown
+        var best = 5
         for (raw in supportedVersions) {
             val token = raw.trim().lowercase()
             if (token == "*" || token == "any") {
@@ -67,7 +64,10 @@ object PluginVersionMatcher {
     ): InstalledPluginInfo? {
         return installed
             .map { plugin ->
-                plugin to scoreMatch(requiredEngineId, detectedVersion, plugin.engineId, plugin.supportedVersions)
+                val baseScore = scoreMatch(requiredEngineId, detectedVersion, plugin.engineId, plugin.supportedVersions)
+                // Prefer integrated WinPlay SDK / In-App Runtime Packs slightly over generic standalone apps when tied
+                val bonus = if (plugin.isInAppRuntimePack) 8 else if (!plugin.isCompanionStandaloneApp) 5 else 0
+                plugin to (if (baseScore > 0) baseScore + bonus else 0)
             }
             .filter { it.second > 0 }
             .maxWithOrNull(compareBy<Pair<InstalledPluginInfo, Int>> { it.second }.thenBy { it.first.versionCode })
@@ -81,7 +81,9 @@ object PluginVersionMatcher {
     ): WinPlayPluginCatalogEntry? {
         return catalog
             .map { entry ->
-                entry to scoreMatch(requiredEngineId, detectedVersion, entry.engineId, entry.supportedEngineVersions)
+                val base = scoreMatch(requiredEngineId, detectedVersion, entry.engineId, entry.supportedEngineVersions)
+                val bonus = if (entry.packageType == "RUNTIME_PACK") 10 else 0
+                entry to (if (base > 0) base + bonus else 0)
             }
             .filter { it.second > 0 }
             .maxWithOrNull(compareBy<Pair<WinPlayPluginCatalogEntry, Int>> { it.second }.thenBy { it.first.versionCode })
@@ -99,13 +101,59 @@ object PluginVersionMatcher {
 }
 
 /**
- * Discovers installed WinPlay Engine Plugin APKs dynamically via Android's [PackageManager]
- * using the standardized [WinPlayContract.ACTION_LAUNCH_ENGINE] Intent filter and manifest metadata.
+ * Discovers ALL available engines on the device:
+ * 1. In-App Downloaded WebAssembly Runtime Packs (`RuntimePackManager`: Ren'Py 8, Ren'Py 7, Ruffle Offline).
+ * 2. WinPlay Open-SDK Plugin APKs (`com.winplay.action.LAUNCH_ENGINE`).
+ * 3. Installed Companion Native Engine APKs (`EasyRPG Player`, `mkxp-z`, `Godot 4/3`, `Ren'Py Native Port`).
  */
-class PluginDiscoveryService(private val context: Context) {
+class PluginDiscoveryService(
+    private val context: Context,
+    private val runtimePackManager: RuntimePackManager
+) {
+
+    private data class CompanionSpec(
+        val packageName: String,
+        val engineId: String,
+        val displayName: String,
+        val supportedVersions: List<String>
+    )
+
+    private val knownCompanions = listOf(
+        CompanionSpec("org.easyrpg.player", WinPlayContract.ENGINE_EASYRPG, "EasyRPG Player (Native)", listOf("rm2k", "rm2k3", "*")),
+        CompanionSpec("org.mkxpz.android", WinPlayContract.ENGINE_MKXP_Z, "mkxp-z Native Runtime", listOf("rmxp", "rmvx", "rmvxace", "*")),
+        CompanionSpec("com.mkxpz.android", WinPlayContract.ENGINE_MKXP_Z, "mkxp-z Native Runtime", listOf("rmxp", "rmvx", "rmvxace", "*")),
+        CompanionSpec("com.bookerrues9.mkxpz", WinPlayContract.ENGINE_MKXP_Z, "mkxp-z Native Runtime", listOf("rmxp", "rmvx", "rmvxace", "*")),
+        CompanionSpec("org.godotengine.editor.v4", WinPlayContract.ENGINE_GODOT_4, "Godot 4.x Android", listOf("4.8", "4.4", "4.3", "4.2", "*")),
+        CompanionSpec("org.godotengine.editor.v3", WinPlayContract.ENGINE_GODOT_3, "Godot 3.x Android", listOf("3.6", "3.5", "*")),
+        CompanionSpec("org.renpy.android", WinPlayContract.ENGINE_RENPY_8, "Ren'Py Native Android Port", listOf("8.6", "8.3", "8.2", "*"))
+    )
 
     @Suppress("DEPRECATION")
     fun discoverInstalledPlugins(): List<InstalledPluginInfo> {
+        val results = mutableListOf<InstalledPluginInfo>()
+        val seenKeys = mutableSetOf<String>()
+
+        // 1. In-App Installed WebAssembly Runtime Packs
+        runtimePackManager.listInstalledPacks().forEach { pack ->
+            val key = "pack:${pack.engineId}"
+            if (seenKeys.add(key)) {
+                results.add(
+                    InstalledPluginInfo(
+                        packageName = "winplay.runtime.${pack.engineId}",
+                        activityClassName = "",
+                        engineId = pack.engineId,
+                        displayName = pack.displayName,
+                        apiVersion = WinPlayContract.CURRENT_API_VERSION,
+                        supportedVersions = listOf(pack.versionName, "*"),
+                        versionName = pack.versionName,
+                        versionCode = pack.versionCode.toLong(),
+                        isInAppRuntimePack = true
+                    )
+                )
+            }
+        }
+
+        // 2. Standardized WinPlay SDK Plugin APKs
         val pm = context.packageManager
         val intent = Intent(WinPlayContract.ACTION_LAUNCH_ENGINE)
         val resolveInfos = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -117,11 +165,11 @@ class PluginDiscoveryService(private val context: Context) {
             pm.queryIntentActivities(intent, PackageManager.GET_META_DATA)
         }
 
-        return resolveInfos.mapNotNull { ri ->
-            val actInfo = ri.activityInfo ?: return@mapNotNull null
-            val meta = actInfo.metaData ?: return@mapNotNull null
+        resolveInfos.forEach { ri ->
+            val actInfo = ri.activityInfo ?: return@forEach
+            val meta = actInfo.metaData ?: return@forEach
             val engineId = meta.getString(WinPlayContract.META_ENGINE_ID)?.trim()
-                ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                ?.takeIf { it.isNotEmpty() } ?: return@forEach
             val apiVersion = meta.getInt(WinPlayContract.META_API_VERSION, 1)
             val supportedRaw = meta.getString(WinPlayContract.META_SUPPORTED_VERSIONS) ?: "*"
             val supported = supportedRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -129,31 +177,56 @@ class PluginDiscoveryService(private val context: Context) {
                 ?: ri.loadLabel(pm)?.toString()
                 ?: engineId
 
-            val pkgInfo = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getPackageInfo(actInfo.packageName, PackageManager.PackageInfoFlags.of(0))
-                } else {
-                    pm.getPackageInfo(actInfo.packageName, 0)
-                }
-            }.getOrNull()
-
+            val pkgInfo = getPackageInfoSafe(actInfo.packageName)
             val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 pkgInfo?.longVersionCode ?: 1L
             } else {
                 pkgInfo?.versionCode?.toLong() ?: 1L
             }
+            if (seenKeys.add("pkg:${actInfo.packageName}")) {
+                results.add(
+                    InstalledPluginInfo(
+                        packageName = actInfo.packageName,
+                        activityClassName = actInfo.name,
+                        engineId = engineId,
+                        displayName = displayName,
+                        apiVersion = apiVersion,
+                        supportedVersions = supported,
+                        versionName = pkgInfo?.versionName ?: "1.0.0",
+                        versionCode = verCode,
+                        isInAppRuntimePack = false
+                    )
+                )
+            }
+        }
 
-            InstalledPluginInfo(
-                packageName = actInfo.packageName,
-                activityClassName = actInfo.name,
-                engineId = engineId,
-                displayName = displayName,
-                apiVersion = apiVersion,
-                supportedVersions = supported,
-                versionName = pkgInfo?.versionName ?: "1.0.0",
-                versionCode = verCode
+        // 3. Installed Native Companion Engine APKs (EasyRPG, mkxp-z, Godot, Ren'Py Native)
+        knownCompanions.forEach { spec ->
+            if ("pkg:${spec.packageName}" in seenKeys) return@forEach
+            val pkgInfo = getPackageInfoSafe(spec.packageName) ?: return@forEach
+            val verCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                pkgInfo.longVersionCode
+            } else {
+                pkgInfo.versionCode.toLong()
+            }
+            seenKeys.add("pkg:${spec.packageName}")
+            results.add(
+                InstalledPluginInfo(
+                    packageName = spec.packageName,
+                    activityClassName = "",
+                    engineId = spec.engineId,
+                    displayName = spec.displayName,
+                    apiVersion = 1,
+                    supportedVersions = spec.supportedVersions,
+                    versionName = pkgInfo.versionName ?: "1.0",
+                    versionCode = verCode,
+                    isInAppRuntimePack = false,
+                    isCompanionStandaloneApp = true
+                )
             )
-        }.sortedBy { it.displayName.lowercase() }
+        }
+
+        return results.sortedBy { it.displayName.lowercase() }
     }
 
     fun findBestInstalledFor(engineId: String, detectedVersion: String): InstalledPluginInfo? {
@@ -163,4 +236,14 @@ class PluginDiscoveryService(private val context: Context) {
             detectedVersion = detectedVersion
         )
     }
+
+    @Suppress("DEPRECATION")
+    private fun getPackageInfoSafe(packageName: String) = runCatching {
+        val pm = context.packageManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0))
+        } else {
+            pm.getPackageInfo(packageName, 0)
+        }
+    }.getOrNull()
 }
