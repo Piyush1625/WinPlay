@@ -31,7 +31,7 @@ data class RenPyPackResult(
  * 1. `main.py` MUST exist at the root of `game.zip` (`//main.py`), copied from the game's
  *    `<GameName>.py` / `renpy.py` or synthesized from the official Ren'Py bootstrapper!
  * 2. `renpy/` (pure-Python runtime + `renpy/common/`) MUST exist at the root of `game.zip`
- *    (excluding native `.pyd`/`.dll`/`.so` and mismatched `__pycache__/*.pyc` files).
+ *    (excluding native `.pyd`/`.dll`/`.so` and mismatched `__pycache__` `.pyc` files).
  * 3. `game/` scripts, GUI, fonts, small SFX, `_placeholders/`, empty MEMFS dirs, and official
  *    `game/renpyweb_remote_files.txt` are packed into a compact ~6–22 MB `game.zip` in ~1–3s,
  *    while gigabytes of images/music/voice/video/`.rpa` media stream on-demand over `127.0.0.1`!
