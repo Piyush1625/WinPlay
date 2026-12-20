@@ -1,0 +1,2 @@
+-keep class com.winplay.sdk.** { *; }
+-keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod

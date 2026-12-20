@@ -1,0 +1,59 @@
+name: WinPlay Android CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout WinPlay
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Validate Plugin Hub JSON Manifest
+        run: python3 -m json.tool hub/plugins.json > /dev/null
+
+      - name: Run SDK & Core Unit Tests
+        run: gradle :winplay-sdk:testDebugUnitTest :app:testDebugUnitTest --stacktrace
+
+      - name: Run Android Lint
+        run: gradle :app:lintDebug --stacktrace
+
+      - name: Assemble Release Core APK & Sample Plugin APK
+        run: gradle :app:assembleRelease :sample-plugin-stub:assembleDebug --stacktrace
+
+      - name: Generate SHA-256 Checksums
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/*.apk dist/WinPlay-Core-v1.0.0-release.apk
+          cp sample-plugin-stub/build/outputs/apk/debug/*.apk dist/WinPlay-SamplePlugin-v1.0.0-debug.apk
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Upload WinPlay Core APK & Sample Plugin APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: WinPlay-APKs
+          path: |
+            dist/WinPlay-Core-v1.0.0-release.apk
+            dist/WinPlay-SamplePlugin-v1.0.0-debug.apk
+            dist/SHA256SUMS.txt
+          retention-days: 30
