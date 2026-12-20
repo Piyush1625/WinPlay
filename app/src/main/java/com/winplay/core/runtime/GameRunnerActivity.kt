@@ -131,6 +131,7 @@ import com.winplay.core.ui.components.WinPlayPlasmaButton
 import com.winplay.core.ui.components.WinPlayProceduralCover
 import com.winplay.core.ui.components.WinPlayToggle
 import com.winplay.core.ui.theme.WinPlayColors
+import com.winplay.core.ui.theme.WinPlayTheme
 import com.winplay.core.ui.theme.formatByteSize
 import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile

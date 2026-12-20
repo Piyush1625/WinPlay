@@ -187,7 +187,7 @@ class GameLibraryRepository(
         )
         val defaultCollection = existing?.collectionTag ?: when (sig.engineType) {
             EngineType.RENPY_8, EngineType.RENPY_7 -> "Visual Novels"
-            EngineType.RPG_MAKER_MV, EngineType.RPG_MAKER_MZ, EngineType.RPG_MAKER_XP_VX_ACE, EngineType.RPG_MAKER_2000_2003 -> "RPGs"
+            EngineType.RPG_MAKER_MV, EngineType.RPG_MAKER_MZ, EngineType.RPG_MAKER_RGSS, EngineType.RPG_MAKER_2K3 -> "RPGs"
             else -> "Playing"
         }
 
