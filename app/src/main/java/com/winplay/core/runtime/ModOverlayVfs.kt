@@ -12,20 +12,10 @@ data class ModConflictInfo(
 
 data class VfsResolvedAsset(
     val file: File,
-    val source: String, // "MOD", "DISK", "HEALED_EXT"
-    val healedNote: String? = null
+    val source: String,
+    val fallbackNote: String? = null
 )
 
-/**
- * Lazy-Accelerated Non-Destructive Mod Overlay + Case-Insensitive Self-Healing VFS (WinPlay v3.0).
- *
- * Features:
- * 1. Instant lazy directory lookups (no 20,000-file blocking scan on boot for huge RPG Maker titles!).
- * 2. Case-insensitive + URL-decoded Unicode/CJK/Cyrillic path matching.
- * 3. Self-Healing Audio/Image Extension Swap (e.g., auto-heals missing `.ogg` -> `.m4a` or `.png` -> `.webp`).
- * 4. Mod Conflict Detector showing exact file overrides across active mod layers.
- * 5. RPG Maker MV/MZ Encrypted Asset (`.rpgmvp` / `.png_`) header decrypter for cover art & inspection.
- */
 class ModOverlayVfs(
     val baseDir: File,
     val modDirs: List<File> = emptyList(),
@@ -75,33 +65,23 @@ class ModOverlayVfs(
         }
     }
 
-    /**
-     * Resolves a relative game path safely against Mods -> Base Game (O(1) cached, lazy case-insensitive!).
-     */
-    fun resolve(rawPath: String): File? = resolveDetailed(rawPath, allowExtensionHeal = false)?.file
+    fun resolve(rawPath: String): File? = resolveDetailed(rawPath, allowExtensionFallback = false)?.file
 
-    /**
-     * Resolves with Self-Healing extension fallback (e.g. `.ogg` <-> `.m4a`, `.png` <-> `.webp`)
-     * and source attribution (`MOD`, `DISK`, `HEALED_EXT`).
-     */
-    fun resolveDetailed(rawPath: String, allowExtensionHeal: Boolean = true): VfsResolvedAsset? {
+    fun resolveDetailed(rawPath: String, allowExtensionFallback: Boolean = false): VfsResolvedAsset? {
         val normalized = normalizeRelativePath(rawPath) ?: return null
         if (normalized.isEmpty()) return null
         val lowerKey = normalized.lowercase()
 
-        // 1. Check cached mod override first (priority 0 always wins!)
         if (modFileSet.contains(lowerKey)) {
             resolvedCache[lowerKey]?.takeIf { it.isFile }?.let {
                 return VfsResolvedAsset(it, "MOD")
             }
         }
 
-        // 2. Check resolved cache
         resolvedCache[lowerKey]?.takeIf { it.isFile }?.let {
             return VfsResolvedAsset(it, "DISK")
         }
 
-        // 3. Direct & lazy case-insensitive walk on Mods then BaseDir
         val baseEndsWithWww = baseDir.name.equals("www", ignoreCase = true)
         for (modRoot in modDirs) {
             val eff = resolveEffectiveModRoot(modRoot, baseEndsWithWww)
@@ -117,15 +97,14 @@ class ModOverlayVfs(
             return VfsResolvedAsset(it, "DISK")
         }
 
-        // 4. Self-Healing extension fallback (fixes RPG Maker MV/MZ audio/image extension mismatches!)
-        if (allowExtensionHeal) {
-            val healed = tryHealAlternateExtensions(normalized)
-            if (healed != null) return healed
+        if (allowExtensionFallback) {
+            val fallback = tryAlternateExtensions(normalized)
+            if (fallback != null) return fallback
         }
         return null
     }
 
-    private fun tryHealAlternateExtensions(normalized: String): VfsResolvedAsset? {
+    private fun tryAlternateExtensions(normalized: String): VfsResolvedAsset? {
         val dot = normalized.lastIndexOf('.')
         if (dot <= 0) return null
         val stem = normalized.substring(0, dot)
@@ -142,12 +121,12 @@ class ModOverlayVfs(
         }
         for (alt in alternatives) {
             val candidatePath = "$stem.$alt"
-            val hit = resolveDetailed(candidatePath, allowExtensionHeal = false)
+            val hit = resolveDetailed(candidatePath, allowExtensionFallback = false)
             if (hit != null) {
                 return VfsResolvedAsset(
                     file = hit.file,
-                    source = "HEALED_EXT",
-                    healedNote = "Auto-healed missing .$ext -> .$alt (${hit.file.name})"
+                    source = "FALLBACK_EXT",
+                    fallbackNote = "Fallback .$ext -> .$alt (${hit.file.name})"
                 )
             }
         }
@@ -160,7 +139,6 @@ class ModOverlayVfs(
         if (direct != null) return direct
         if (!caseInsensitive) return null
 
-        // Walk segments using cached lowercase directory maps (O(depth), zero full-tree walk!)
         var current = root
         val segments = relative.split('/')
         for (i in segments.indices) {
@@ -226,7 +204,6 @@ class ModOverlayVfs(
     }
 
     fun modOverrideFileCount(): Int = indexedModFileCount
-
     fun totalIndexedFileCount(): Int = resolvedCache.size
 
     private fun resolveEffectiveModRoot(modRoot: File, baseEndsWithWww: Boolean): File {
@@ -265,9 +242,6 @@ class ModOverlayVfs(
             return stack.joinToString("/")
         }
 
-        /**
-         * Detects exact files overridden across multiple enabled mod layers (priority 0 wins).
-         */
         fun detectModConflicts(modDirs: List<Pair<String, File>>): List<ModConflictInfo> {
             if (modDirs.size < 2) return emptyList()
             val ownersByPath = LinkedHashMap<String, MutableList<String>>()
@@ -294,14 +268,9 @@ class ModOverlayVfs(
                 .take(100)
         }
 
-        /**
-         * Decrypts standard RPG Maker MV/MZ encrypted PNG files (`.rpgmvp` / `.png_`)
-         * by stripping the 16-byte RPGMV header and restoring the standard 16-byte PNG header!
-         */
         fun decryptRpgMakerPng(encryptedFile: File): ByteArray? {
             if (!encryptedFile.isFile || encryptedFile.length() < 32L) return null
             val raw = runCatching { encryptedFile.readBytes() }.getOrNull() ?: return null
-            // Standard RPGMV signature: 52 50 47 4D 56 00 00 00 ...
             if (raw.size < 32) return null
             val body = raw.copyOfRange(16, raw.size)
             val pngHeader = byteArrayOf(

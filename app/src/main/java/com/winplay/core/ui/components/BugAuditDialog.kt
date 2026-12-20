@@ -49,7 +49,7 @@ import com.winplay.core.audit.AuditSeverity
 import com.winplay.core.ui.theme.WinPlayColors
 
 /**
- * Pure Black AMOLED Bug Audit Results Modal.
+ * Obsidian Glass Console Bug Audit Results Modal.
  * Displays health score, categorized Bug / Warning / Pass cards, 1-tap auto-fix buttons,
  * and 1-tap full diagnostic report copy.
  */
@@ -77,7 +77,7 @@ fun BugAuditDialog(
             modifier = Modifier
                 .fillMaxWidth(0.94f)
                 .clip(RoundedCornerShape(16.dp))
-                .background(WinPlayColors.AmoledBlack)
+                .background(WinPlayColors.ObsidianBase)
                 .border(1.dp, WinPlayColors.HairlineStrong, RoundedCornerShape(16.dp))
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)

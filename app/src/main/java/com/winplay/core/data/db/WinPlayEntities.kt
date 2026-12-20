@@ -32,7 +32,6 @@ data class GameEntity(
     val debugMode: Boolean = false,
     val collectionTag: String = "Playing",
     val sessionCount: Int = 0,
-    val lastSelfHealSummary: String = "",
     val touchLayoutJson: String = WinPlayJson.encodeToString(
         WinPlayTouchLayout.serializer(),
         WinPlayTouchLayout.defaultLayout()

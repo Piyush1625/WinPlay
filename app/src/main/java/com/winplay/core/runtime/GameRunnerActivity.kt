@@ -15,11 +15,11 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.BatteryManager
-import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
@@ -63,11 +63,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExitToApp
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Keyboard
@@ -95,6 +98,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -113,11 +117,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import coil.compose.AsyncImage
 import com.winplay.core.WinPlayApp
-import com.winplay.core.audit.AiDiagnosis
-import com.winplay.core.audit.AiRepairAction
 import com.winplay.core.audit.AssetTrafficEntry
-import com.winplay.core.audit.SelfHealEvent
-import com.winplay.core.audit.WinPlaySelfHealer
+import com.winplay.core.audit.CoverArtExtractor
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.scanner.EngineType
 import com.winplay.core.ui.components.GamepadMapperDialog
@@ -140,7 +141,9 @@ import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayJson
 import com.winplay.sdk.WinPlayPerformanceProfile
 import com.winplay.sdk.WinPlayTouchLayout
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -148,18 +151,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 
-/**
- * Pure Black AMOLED Universal Game Runner Host Activity (WinPlay v3.0).
- *
- * Key Breakthroughs:
- * - Instant ~1–2s Ren'Py boot via Progressive Download + Zero-Copy `.rpa` Virtual Streaming.
- * - `onRenderProcessGone()` crash/OOM interceptor + 30s Boot Watchdog + WinPlay Self-Healer
- *   (NEVER silently kills the activity back to Library!).
- * - Dedicated non-overlapping display-cutout-safe HUD slots:
- *   Top-Left = Menu ONLY | Top-Center = Telemetry ONLY | Top-Right = Stealth Cheat Trigger!
- * - 3-Finger Stealth Tap Gesture + Android Back-Button Safety Drawer + 5-Tab Console Drawer
- *   (Controls, 15 Cheats, Live Memory Scanner/Affection/Labels/Items/Teleport, Network Waterfall, AI & Logs).
- */
 class GameRunnerActivity : ComponentActivity() {
 
     private var webView: WebView? = null
@@ -168,6 +159,8 @@ class GameRunnerActivity : ComponentActivity() {
     private var gamepadProcessor: GamepadEventProcessor? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var currentBridge: NodeJsPolyfillBridge? = null
+    private var bootJob: Job? = null
+    private var watchdogJob: Job? = null
 
     private val activeGameState = mutableStateOf<GameEntity?>(null)
     private var sessionStartMs: Long = 0L
@@ -185,17 +178,16 @@ class GameRunnerActivity : ComponentActivity() {
     private val cheatProfileState = mutableStateOf(WinPlayCheatProfile())
     private val launchUrlState = mutableStateOf<String?>(null)
     private val loadErrorState = mutableStateOf<String?>(null)
+    private val missingEnginePackState = mutableStateOf(false)
     private val rendererCrashedState = mutableStateOf<String?>(null)
     private val stallWarningState = mutableStateOf<String?>(null)
     private val engineReadyState = mutableStateOf(false)
     private val bootProgressState = mutableFloatStateOf(0.06f)
-    private val bootStatusState = mutableStateOf("Initializing WinPlay engine...")
+    private val bootStatusState = mutableStateOf("Initializing WinPlay v4 engine...")
     private val bootModeTagState = mutableStateOf("")
     private val activeModCountState = mutableIntStateOf(0)
     private val webViewReloadNonce = mutableIntStateOf(0)
     private val drawerOpenExternalSignal = mutableIntStateOf(0)
-    private val liveAiDiagnosisState = mutableStateOf<AiDiagnosis?>(null)
-    private var autoHealAttemptedThisLaunch = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -203,7 +195,6 @@ class GameRunnerActivity : ComponentActivity() {
         enterImmersiveMode()
         requestGameAudioFocus()
 
-        // Intercept Android Back gesture so players NEVER accidentally kill an unsaved session!
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (!engineReadyState.value) {
@@ -228,7 +219,6 @@ class GameRunnerActivity : ComponentActivity() {
         sessionStartMs = System.currentTimeMillis()
         val app = WinPlayApp.from(this)
 
-        // Lightweight RAM & Thermal sampler (2s cadence, zero jank)
         lifecycleScope.launch {
             while (true) {
                 sampleTelemetry()
@@ -240,10 +230,9 @@ class GameRunnerActivity : ComponentActivity() {
             WinPlayTheme(darkTheme = true) {
                 val gameSnapshot = activeGameState.value
                 val bridgeSnapshot = currentBridge
-                val selfHealFeed by WinPlaySelfHealer.events.collectAsState()
 
                 if (gameSnapshot == null || (bridgeSnapshot == null && loadErrorState.value == null)) {
-                    AmoledBootSplash(
+                    ObsidianBootSplash(
                         game = gameSnapshot,
                         status = bootStatusState.value,
                         modeTag = bootModeTagState.value,
@@ -251,8 +240,8 @@ class GameRunnerActivity : ComponentActivity() {
                         activeModCount = activeModCountState.intValue,
                         cheatsArmed = cheatProfileState.value.masterEnabled,
                         errorCount = consoleLogs.count { it.level == "ERROR" || it.level == "CRASH" },
-                        stallDiagnosis = stallWarningState.value,
-                        onAutoRecoverSafeMode = { triggerSafeModeRecovery(app) },
+                        stallWarning = stallWarningState.value,
+                        onRebuildAndRetry = { rebuildAndRelaunch(app) },
                         onOpenLogs = null,
                         onCancel = { finish() }
                     )
@@ -261,9 +250,9 @@ class GameRunnerActivity : ComponentActivity() {
                         game = gameSnapshot,
                         launchUrl = launchUrlState.value,
                         loadError = loadErrorState.value,
+                        missingEnginePack = missingEnginePackState.value,
                         rendererCrashedMessage = rendererCrashedState.value,
-                        liveAiDiagnosis = liveAiDiagnosisState.value,
-                        stallDiagnosis = stallWarningState.value,
+                        stallWarning = stallWarningState.value,
                         engineReady = engineReadyState.value,
                         bootProgress = bootProgressState.floatValue,
                         bootStatus = bootStatusState.value,
@@ -283,7 +272,6 @@ class GameRunnerActivity : ComponentActivity() {
                         memoryScanHits = memoryScanHits,
                         consoleLogs = consoleLogs,
                         networkLogs = networkLogs,
-                        selfHealEvents = selfHealFeed,
                         controllersFlow = monitor.controllers,
                         initialEditing = openEditorImmediately,
                         initialCheatsDrawer = openCheatsImmediately,
@@ -301,16 +289,20 @@ class GameRunnerActivity : ComponentActivity() {
                         },
                         onRendererProcessGone = { didCrash ->
                             runOnUiThread {
-                                val raw = if (didCrash) {
+                                detachAndDestroyWebView(webView)
+                                webView = null
+                                rendererCrashedState.value = if (didCrash) {
                                     "WebView graphics renderer crashed (RenderProcessGone)."
                                 } else {
-                                    "Android killed WebView renderer (OOM memory pressure)."
+                                    "Android terminated the WebView renderer due to memory pressure (OOM). Lower resolution scale or close background apps."
                                 }
-                                handleRuntimeFailureWithAi(app, raw, isRendererGone = true)
                             }
                         },
-                        onAutoRecoverSafeMode = { triggerSafeModeRecovery(app) },
-                        onApplyAiDiagnosis = { diag -> executeAiRepairAction(app, diag) },
+                        onRebuildAndRetry = { rebuildAndRelaunch(app) },
+                        onOpenEnginesHub = {
+                            setResult(RESULT_OPEN_ENGINES_HUB)
+                            finish()
+                        },
                         onVirtualKey = { domKey, code, down -> injectVirtualKey(domKey, code, down) },
                         onTouchLayoutChanged = { updated -> touchLayoutState.value = updated },
                         onSaveTouchLayout = {
@@ -378,6 +370,7 @@ class GameRunnerActivity : ComponentActivity() {
                         },
                         onQuickSaveBackup = {
                             webView?.evaluateJavascript("window.__winplayMirrorRenPySaves && window.__winplayMirrorRenPySaves();", null)
+                            webView?.evaluateJavascript("window.__winplayMirrorWebSaves && window.__winplayMirrorWebSaves();", null)
                             lifecycleScope.launch {
                                 delay(250L)
                                 val res = app.repository.createSaveSnapshot(gameSnapshot, "In-Game Snapshot")
@@ -398,6 +391,7 @@ class GameRunnerActivity : ComponentActivity() {
                         },
                         onReload = {
                             rendererCrashedState.value = null
+                            loadErrorState.value = null
                             stallWarningState.value = null
                             engineReadyState.value = false
                             bootProgressState.floatValue = 0.52f
@@ -410,13 +404,66 @@ class GameRunnerActivity : ComponentActivity() {
             }
         }
 
-        // Launch game pipeline (or instant 0.2s built-in interactive sandbox!)
-        lifecycleScope.launch {
+        launchFromIntent(app, intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        launchFromIntent(WinPlayApp.from(this), intent)
+    }
+
+    private fun launchFromIntent(app: WinPlayApp, targetIntent: Intent) {
+        val playSandbox = targetIntent.getBooleanExtra(EXTRA_PLAY_SANDBOX, false)
+        val gameId = targetIntent.getStringExtra(EXTRA_GAME_ID)
+        if (!playSandbox && gameId.isNullOrBlank()) return
+
+        sessionStartMs = System.currentTimeMillis()
+        consoleLogs.clear()
+        networkLogs.clear()
+        loadErrorState.value = null
+        missingEnginePackState.value = false
+        rendererCrashedState.value = null
+        stallWarningState.value = null
+        engineReadyState.value = false
+        bootProgressState.floatValue = 0.06f
+
+        startSerializedBoot {
             if (playSandbox) {
                 bootBuiltinSandbox(app)
             } else {
                 bootGameSession(app, gameId!!)
             }
+        }
+    }
+
+    private fun startSerializedBoot(block: suspend () -> Unit) {
+        bootJob?.cancel()
+        watchdogJob?.cancel()
+        bootJob = lifecycleScope.launch {
+            try {
+                block()
+            } catch (_: CancellationException) {
+            }
+        }
+    }
+
+    private fun rebuildAndRelaunch(app: WinPlayApp) {
+        val game = activeGameState.value ?: return
+        rendererCrashedState.value = null
+        loadErrorState.value = null
+        missingEnginePackState.value = false
+        stallWarningState.value = null
+        engineReadyState.value = false
+        bootProgressState.floatValue = 0.08f
+        bootStatusState.value = "Rebuilding pack cleanly..."
+        startSerializedBoot {
+            bootGameSession(
+                app = app,
+                gameId = game.id,
+                forceRebuildPack = true,
+                useFreshPort = true
+            )
         }
     }
 
@@ -426,7 +473,7 @@ class GameRunnerActivity : ComponentActivity() {
             id = SANDBOX_GAME_ID,
             title = "WinPlay Live Engine Sandbox",
             engineTypeId = EngineType.HTML5_WEB.id,
-            engineVersion = "Core v3.2",
+            engineVersion = "Core v4.0",
             rootPath = sandboxDir.absolutePath,
             treeUri = "",
             entryRelativePath = "index.html",
@@ -445,7 +492,7 @@ class GameRunnerActivity : ComponentActivity() {
         cheatProfileState.value = appSettings.globalCheatProfile
         gamepadProcessor = GamepadEventProcessor(gamepadProfileState.value)
         applyOrientation("LANDSCAPE")
-        bootModeTagState.value = "INSTANT SANDBOX • 0.2s BOOT"
+        bootModeTagState.value = "LIVE SANDBOX • INSTANT BOOT"
         bootProgressState.floatValue = 0.65f
         bootStatusState.value = "Launching interactive WinPlay sandbox..."
 
@@ -495,31 +542,13 @@ class GameRunnerActivity : ComponentActivity() {
         val gameRoot = File(game.rootPath)
         val engineType = EngineType.byId(game.engineTypeId)
 
-        var perf = (overridePerf ?: game.perfProfile()).let { p ->
+        val perf = (overridePerf ?: game.perfProfile()).let { p ->
             p.copy(
                 showFpsHud = p.showFpsHud && appSettings.defaultShowFpsHud,
                 showExtendedTelemetry = p.showExtendedTelemetry || appSettings.showExtendedTelemetry,
                 batterySaverMode = p.batterySaverMode || appSettings.batterySaverGlobal,
-                targetFpsCap = if (p.targetFpsCap == 0) appSettings.defaultFpsCap else p.targetFpsCap,
-                selfHealEnabled = p.selfHealEnabled && appSettings.autoSelfHeal
+                targetFpsCap = if (p.targetFpsCap == 0) appSettings.defaultFpsCap else p.targetFpsCap
             )
-        }
-
-        // Autonomous Self-Healer Pre-Flight Checks (RAM / OOM Guard + 120Hz Refresh Pacing!)
-        if (perf.selfHealEnabled) {
-            val memAssess = withContext(Dispatchers.IO) {
-                WinPlaySelfHealer.assessPreFlightMemory(this@GameRunnerActivity, gameRoot, perf)
-            }
-            if (memAssess.forceProgressiveStreaming && !perf.renpyProgressiveStreaming) {
-                perf = perf.copy(renpyProgressiveStreaming = true)
-            }
-            if (memAssess.recommendedResolutionScale < perf.resolutionScale) {
-                perf = perf.copy(resolutionScale = memAssess.recommendedResolutionScale)
-            }
-            val displayHz = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.refreshRate ?: 60f else 60f
-            }.getOrDefault(60f)
-            perf = WinPlaySelfHealer.healRefreshRateForEngine(engineType, displayHz, perf)
         }
 
         val touch = game.touchLayout()
@@ -539,7 +568,7 @@ class GameRunnerActivity : ComponentActivity() {
         applyOrientation(perf.orientationMode)
 
         bootProgressState.floatValue = 0.14f
-        bootStatusState.value = "Preparing lazy VFS & mod layers..."
+        bootStatusState.value = "Preparing VFS & mod layers..."
 
         val enabledMods = app.repository.getEnabledModsForGame(game.id)
         val modDirs = enabledMods.map { File(it.modDirPath) }.filter { it.isDirectory }
@@ -588,12 +617,9 @@ class GameRunnerActivity : ComponentActivity() {
             onBootError = { msg ->
                 runOnUiThread {
                     if (!engineReadyState.value && loadErrorState.value == null) {
-                        handleRuntimeFailureWithAi(app, msg, isRendererGone = false)
+                        loadErrorState.value = msg
                     }
                 }
-            },
-            onSelfHealFromJs = { cat, issue, fix ->
-                WinPlaySelfHealer.recordHeal(cat, issue, fix)
             },
             onMemoryScanResults = { hits ->
                 runOnUiThread {
@@ -610,18 +636,22 @@ class GameRunnerActivity : ComponentActivity() {
             runtimePackDir = app.runtimePacks.getRuntimeDir(engineType.pluginEngineId)
                 ?: app.runtimePacks.getRuntimeDir(EngineType.RENPY_8.pluginEngineId)
             if (runtimePackDir == null) {
-                loadErrorState.value = "Ren'Py Engine Pack not installed. Open Engines and tap Install on 'Ren'Py 8.3 Instant Engine Pack'."
+                missingEnginePackState.value = true
+                loadErrorState.value = "Ren'Py Engine Pack is not installed. Open Engines and install 'Ren'Py 8.3 Instant Engine Pack'."
                 return
             }
-            bootStatusState.value = "Reading Ren'Py scripts & .rpa indexes..."
+            bootStatusState.value = "Indexing Ren'Py scripts & .rpa archives..."
+            val packsRoot = RenPyWebPackBuilder.defaultPacksRoot(this@GameRunnerActivity)
+            val runtimeHasOwnRenPyDir = File(runtimePackDir, "renpy/bootstrap.py").isFile
             val packRes = withContext(Dispatchers.IO) {
                 RenPyWebPackBuilder.buildOrReuseInstantPack(
                     gameId = game.id,
                     gameRoot = gameRoot,
                     modDirs = modDirs,
-                    cacheRoot = cacheDir,
+                    cacheRoot = packsRoot,
                     progressiveStreaming = perf.renpyProgressiveStreaming,
                     forceRebuild = forceRebuildPack,
+                    bundleGameRenPyDir = perf.bundleGameRenPyRuntime || !runtimeHasOwnRenPyDir,
                     context = this@GameRunnerActivity,
                     treeUriString = game.treeUri,
                     onProgress = { p, label ->
@@ -633,22 +663,19 @@ class GameRunnerActivity : ComponentActivity() {
                 )
             }
             if (packRes.isFailure) {
-                val errMsg = packRes.exceptionOrNull()?.message ?: "Could not package Ren'Py game folder."
-                liveAiDiagnosisState.value = WinPlaySelfHealer.analyzeErrorLog(errMsg, game.id, game.title)
-                loadErrorState.value = errMsg
+                loadErrorState.value = packRes.exceptionOrNull()?.message ?: "Could not package Ren'Py game folder."
                 return
             }
             renpyPack = packRes.getOrThrow()
             bootModeTagState.value = if (renpyPack.progressiveMode) {
-                "INSTANT STREAM • ${formatByteSize(renpyPack.packSizeBytes)} core (${renpyPack.remoteAssetCount} streamed)"
+                "PROGRESSIVE STREAM • ${formatByteSize(renpyPack.packSizeBytes)} core (${renpyPack.remoteAssetCount} streamed)"
             } else {
                 "COMPACT PACK • ${formatByteSize(renpyPack.packSizeBytes)}"
             }
-            // Auto-extract real cover art straight from RPA if game had none!
             if (game.coverPath.isNullOrBlank() && renpyPack.rpaReader != null) {
                 lifecycleScope.launch(Dispatchers.IO) {
                     val coversDir = File(filesDir, "winplay_covers")
-                    val extracted = WinPlaySelfHealer.autoExtractRealCoverArt(gameRoot, engineType, coversDir, game.id, renpyPack.rpaReader)
+                    val extracted = CoverArtExtractor.extractRealCoverArt(gameRoot, engineType, coversDir, game.id, renpyPack.rpaReader)
                     if (extracted != null) app.repository.setCoverArtFile(game.id, extracted)
                 }
             }
@@ -687,9 +714,7 @@ class GameRunnerActivity : ComponentActivity() {
         val url = withContext(Dispatchers.IO) {
             runCatching { server.start() }
         }.getOrElse { err ->
-            val errMsg = "Server startup failed: ${err.message}"
-            liveAiDiagnosisState.value = WinPlaySelfHealer.analyzeErrorLog(errMsg, game.id, game.title)
-            loadErrorState.value = errMsg
+            loadErrorState.value = "Local game server failed to start: ${err.message}"
             null
         }
         localServer = server
@@ -698,99 +723,33 @@ class GameRunnerActivity : ComponentActivity() {
         startBootWatchdog()
     }
 
+    private fun detachAndDestroyWebView(target: WebView?) {
+        target ?: return
+        runCatching {
+            target.stopLoading()
+            target.removeJavascriptInterface(NodeJsPolyfillBridge.JS_BRIDGE_NAME)
+            (target.parent as? ViewGroup)?.removeView(target)
+            target.post { runCatching { target.destroy() } }
+        }
+    }
+
     private suspend fun teardownActiveSession() {
         withContext(Dispatchers.Main) {
             launchUrlState.value = null
-            webView?.apply {
-                stopLoading()
-                removeJavascriptInterface(NodeJsPolyfillBridge.JS_BRIDGE_NAME)
-                destroy()
-            }
+            val oldWv = webView
             webView = null
+            detachAndDestroyWebView(oldWv)
         }
         withContext(Dispatchers.IO) {
             localServer?.stop()
             localServer = null
         }
-        delay(150L)
-    }
-
-    private fun handleRuntimeFailureWithAi(app: WinPlayApp, rawError: String, isRendererGone: Boolean) {
-        val game = activeGameState.value
-        val combined = buildString {
-            appendLine(rawError)
-            consoleLogs.takeLast(6).forEach { appendLine("[${it.level}] ${it.message}") }
-        }
-        val diag = WinPlaySelfHealer.analyzeErrorLog(combined, game?.id, game?.title)
-        liveAiDiagnosisState.value = diag
-
-        if (diag.autoApplicable && !autoHealAttemptedThisLaunch && perfProfileState.value.selfHealEnabled) {
-            autoHealAttemptedThisLaunch = true
-            WinPlaySelfHealer.recordHeal(
-                category = "AI Auto-Doctor",
-                issue = "${diag.title} (${diag.confidencePercent}% match)",
-                fix = diag.recommendedFix
-            )
-            executeAiRepairAction(app, diag)
-            return
-        }
-
-        if (isRendererGone) {
-            webView?.destroy()
-            webView = null
-            rendererCrashedState.value = rawError
-        } else {
-            loadErrorState.value = rawError
-        }
-    }
-
-    private fun executeAiRepairAction(app: WinPlayApp, diagnosis: AiDiagnosis) {
-        if (diagnosis.action == AiRepairAction.INSTALL_RENPY_PACK) {
-            setResult(RESULT_OPEN_ENGINES_HUB)
-            finish()
-            return
-        }
-        if (diagnosis.action == AiRepairAction.REQUEST_STORAGE_ACCESS) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val permIntent = Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                    data = android.net.Uri.parse("package:$packageName")
-                }
-                runCatching { startActivity(permIntent) }.onFailure {
-                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                }
-            }
-            return
-        }
-        val game = activeGameState.value ?: return
-        val updatedPerf = WinPlaySelfHealer.applyRepairToProfile(perfProfileState.value, diagnosis.action)
-        val forceRebuild = diagnosis.action == AiRepairAction.REBUILD_RENPY_PACK_WITH_MAINPY ||
-            diagnosis.action == AiRepairAction.PRUNE_STALE_CACHES
-        val freshPort = diagnosis.action == AiRepairAction.RETRY_FRESH_LOOPBACK_PORT || forceRebuild
-
-        rendererCrashedState.value = null
-        loadErrorState.value = null
-        stallWarningState.value = null
-        engineReadyState.value = false
-        bootProgressState.floatValue = 0.08f
-        bootStatusState.value = "WinPlay AI (${diagnosis.confidencePercent}%): ${diagnosis.actionLabel}..."
-
-        lifecycleScope.launch {
-            if (diagnosis.action == AiRepairAction.PRUNE_STALE_CACHES) {
-                withContext(Dispatchers.IO) { RenPyWebPackBuilder.clearPackCache(cacheDir) }
-            }
-            app.repository.updatePerfProfile(game.id, updatedPerf)
-            bootGameSession(
-                app = app,
-                gameId = game.id,
-                overridePerf = updatedPerf,
-                forceRebuildPack = forceRebuild,
-                useFreshPort = freshPort
-            )
-        }
+        delay(120L)
     }
 
     private fun startBootWatchdog() {
-        lifecycleScope.launch {
+        watchdogJob?.cancel()
+        watchdogJob = lifecycleScope.launch {
             var lastProg = bootProgressState.floatValue
             var stagnantSeconds = 0
             while (!engineReadyState.value && loadErrorState.value == null && rendererCrashedState.value == null) {
@@ -802,37 +761,17 @@ class GameRunnerActivity : ComponentActivity() {
                     stallWarningState.value = null
                 } else {
                     stagnantSeconds += 2
-                    if (stagnantSeconds >= 30 && stallWarningState.value == null) {
-                        stallWarningState.value = WinPlaySelfHealer.diagnoseBootStall(
-                            status = bootStatusState.value,
-                            progress = nowProg,
-                            consoleLogs = consoleLogs,
-                            networkLogs = networkLogs
-                        )
+                    if (stagnantSeconds >= 28 && stallWarningState.value == null) {
+                        val lastErr = consoleLogs.lastOrNull { it.level == "ERROR" || it.level == "CRASH" }?.message
+                        val failedReq = networkLogs.lastOrNull { it.statusCode >= 400 }
+                        stallWarningState.value = when {
+                            !lastErr.isNullOrBlank() -> "Boot stalled after error: ${lastErr.take(140)}"
+                            failedReq != null -> "Missing asset HTTP ${failedReq.statusCode}: ${failedReq.path}"
+                            else -> "Engine boot has paused at ${(nowProg * 100).toInt()}% (${bootStatusState.value}). Open Logs to inspect output or Rebuild Pack."
+                        }
                     }
                 }
             }
-        }
-    }
-
-    private fun triggerSafeModeRecovery(app: WinPlayApp) {
-        val game = activeGameState.value ?: return
-        val healedPerf = WinPlaySelfHealer.buildCrashRecoveryProfile(perfProfileState.value, didCrash = rendererCrashedState.value != null)
-        rendererCrashedState.value = null
-        loadErrorState.value = null
-        stallWarningState.value = null
-        engineReadyState.value = false
-        bootProgressState.floatValue = 0.10f
-        bootStatusState.value = "WinPlay AI: Rebooting in Low-RAM Safe Mode..."
-        lifecycleScope.launch {
-            app.repository.updatePerfProfile(game.id, healedPerf)
-            bootGameSession(
-                app = app,
-                gameId = game.id,
-                overridePerf = healedPerf,
-                forceRebuildPack = true,
-                useFreshPort = true
-            )
         }
     }
 
@@ -841,8 +780,7 @@ class GameRunnerActivity : ComponentActivity() {
             val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
             val mi = ActivityManager.MemoryInfo()
             am.getMemoryInfo(mi)
-            val usedMb = ((mi.totalMem - mi.availMem) / (1024L * 1024L)).toInt()
-            liveRamMb.intValue = usedMb
+            liveRamMb.intValue = ((mi.totalMem - mi.availMem) / (1024L * 1024L)).toInt()
             val bat = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val tempTenths = bat?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
             liveTempC.floatValue = tempTenths / 10f
@@ -909,7 +847,7 @@ class GameRunnerActivity : ComponentActivity() {
 
     private fun injectVirtualKey(domKey: String, legacyKeyCode: Int, isDown: Boolean) {
         val wv = webView ?: return
-        val safeKey = domKey.replace("'", "\\'")
+        val safeKey = domKey.replace("'", "\'")
         wv.post {
             wv.evaluateJavascript("window.__winplayInjectKey && window.__winplayInjectKey('$safeKey', $legacyKeyCode, $isDown);", null)
         }
@@ -948,6 +886,7 @@ class GameRunnerActivity : ComponentActivity() {
         super.onPause()
         webView?.evaluateJavascript("window.__winplaySetAudioPaused && window.__winplaySetAudioPaused(true);", null)
         webView?.evaluateJavascript("window.__winplayMirrorRenPySaves && window.__winplayMirrorRenPySaves();", null)
+        webView?.evaluateJavascript("window.__winplayMirrorWebSaves && window.__winplayMirrorWebSaves();", null)
         webView?.onPause()
     }
 
@@ -959,15 +898,15 @@ class GameRunnerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        bootJob?.cancel()
+        watchdogJob?.cancel()
         val game = activeGameState.value
         val elapsed = (System.currentTimeMillis() - sessionStartMs).coerceAtLeast(0L)
         if (game != null && game.id != SANDBOX_GAME_ID && elapsed > 1000L) {
             val app = WinPlayApp.from(this)
             val crashes = consoleLogs.filter { it.level == "CRASH" || it.level == "ERROR" }
-            val latestHeal = WinPlaySelfHealer.events.value.lastOrNull()?.fixApplied.orEmpty()
             app.applicationScope.launch {
                 app.repository.recordSession(game.id, elapsed)
-                if (latestHeal.isNotBlank()) app.repository.updateSelfHealSummary(game.id, latestHeal)
                 if (crashes.isNotEmpty()) {
                     app.repository.saveCrashLog(
                         gameId = game.id,
@@ -982,11 +921,7 @@ class GameRunnerActivity : ComponentActivity() {
             runCatching { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(req) }
         }
         gamepadMonitor?.stop()
-        webView?.apply {
-            stopLoading()
-            removeJavascriptInterface(NodeJsPolyfillBridge.JS_BRIDGE_NAME)
-            destroy()
-        }
+        detachAndDestroyWebView(webView)
         webView = null
         localServer?.stop()
         localServer = null
@@ -1020,7 +955,7 @@ class GameRunnerActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AmoledBootSplash(
+private fun ObsidianBootSplash(
     game: GameEntity?,
     status: String,
     modeTag: String,
@@ -1028,12 +963,13 @@ private fun AmoledBootSplash(
     activeModCount: Int,
     cheatsArmed: Boolean,
     errorCount: Int = 0,
-    stallDiagnosis: String? = null,
-    onAutoRecoverSafeMode: () -> Unit,
+    stallWarning: String? = null,
+    onRebuildAndRetry: () -> Unit,
     onOpenLogs: (() -> Unit)? = null,
     onCancel: () -> Unit
 ) {
     val engine = remember(game?.engineTypeId) { game?.let { EngineType.byId(it.engineTypeId) } }
+    val accent = engine?.let { Color(it.accentHex) } ?: WinPlayColors.AccentIndigo
     val pct = (progress * 100f).toInt().coerceIn(0, 100)
     val stage1Done = progress >= 0.14f
     val stage2Done = progress >= 0.50f
@@ -1042,127 +978,155 @@ private fun AmoledBootSplash(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(WinPlayColors.AmoledBlack)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(accent.copy(alpha = 0.16f), WinPlayColors.ObsidianVoid)
+                )
+            )
             .displayCutoutPadding()
             .padding(20.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.align(Alignment.TopEnd)
+            horizontalArrangement = Arrangement.spacedBy(20.dp),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.90f)
+                .clip(RoundedCornerShape(22.dp))
+                .background(WinPlayColors.CardSurfaceGradient)
+                .border(1.dp, WinPlayColors.SpecularBorderBrush, RoundedCornerShape(22.dp))
+                .padding(20.dp)
         ) {
-            if (errorCount > 0 && onOpenLogs != null) {
-                WinPlayFilterPill("Logs ($errorCount)", true, onOpenLogs, WinPlayColors.StatusRed)
-            }
             Box(
-                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(WinPlayColors.SurfaceLow)
-                    .border(1.dp, WinPlayColors.HairlineBorder, CircleShape)
-                    .clickable(onClick = onCancel)
+                    .size(width = 114.dp, height = 152.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Cancel", tint = WinPlayColors.TextSecondary, modifier = Modifier.size(16.dp))
+                val coverFile = game?.coverPath?.let { File(it) }?.takeIf { it.isFile }
+                if (coverFile != null) {
+                    AsyncImage(
+                        model = coverFile,
+                        contentDescription = game?.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    WinPlayProceduralCover(
+                        title = game?.title ?: "WinPlay",
+                        engineBadge = engine?.shortBadge ?: "CORE",
+                        accent = accent,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
-        }
 
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            modifier = Modifier.align(Alignment.Center).fillMaxWidth(0.88f)
-        ) {
-            WinPlayGlassCard(cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(18.dp),
-                    modifier = Modifier.fillMaxWidth().padding(18.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(88.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.18f))
+                            .border(1.dp, accent.copy(alpha = 0.50f), CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = engine?.shortBadge ?: "ENGINE",
+                            color = accent,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    if (modeTag.isNotBlank()) {
+                        Text(
+                            text = modeTag,
+                            color = WinPlayColors.AccentCyan,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Text(
+                    text = game?.title ?: "Preparing Engine",
+                    color = WinPlayColors.TextPrimary,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.size(40.dp)) {
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             drawArc(
-                                color = WinPlayColors.HairlineBorder,
-                                startAngle = -90f,
+                                color = Color.White.copy(alpha = 0.10f),
+                                startAngle = 0f,
                                 sweepAngle = 360f,
                                 useCenter = false,
-                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
                             )
                             drawArc(
-                                color = Color.White,
+                                brush = WinPlayColors.HeroPrimaryGradient,
                                 startAngle = -90f,
-                                sweepAngle = 360f * progress.coerceIn(0.04f, 1f),
+                                sweepAngle = 360f * progress.coerceIn(0.05f, 1f),
                                 useCenter = false,
-                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                                style = Stroke(width = 3.5.dp.toPx(), cap = StrokeCap.Round)
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(72.dp)
-                                .clip(CircleShape)
-                                .border(1.dp, WinPlayColors.HairlineBorder, CircleShape)
-                        ) {
-                            val cover = game?.coverPath?.let { File(it) }?.takeIf { it.isFile }
-                            if (cover != null) {
-                                AsyncImage(model = cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            } else {
-                                WinPlayProceduralCover(
-                                    title = game?.title ?: "WP",
-                                    engineBadge = engine?.shortBadge ?: "CORE",
-                                    accent = Color(engine?.accentHex ?: 0xFF3B82F6),
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
+                        Text("$pct%", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
                     }
-
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = game?.title ?: "Preparing Engine",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("$pct%", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            BootMetaChip(engine?.shortBadge ?: "ENGINE", WinPlayColors.TextPrimary)
-                            if (modeTag.isNotBlank()) BootMetaChip(modeTag.take(28), WinPlayColors.StatusGreen)
-                            if (activeModCount > 0) BootMetaChip("$activeModCount MODS", WinPlayColors.AccentBlue)
-                            if (cheatsArmed) BootMetaChip("CHEATS", WinPlayColors.StatusGold)
-                        }
-
-                        WinPlayAnimatedProgressBar(progress = progress, accent = WinPlayColors.AccentWhite)
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            BootStageRow("Lazy VFS & self-heal RAM guard ready", stage1Done, !stage1Done)
-                            BootStageRow(if (!stage2Done && stage1Done) status else "Progressive core pack & local server live", stage2Done, stage1Done && !stage2Done)
-                            BootStageRow(if (stage2Done && !stage3Done) status else "Initialize runtime & render first frame", stage3Done, stage2Done && !stage3Done)
-                        }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(status, color = WinPlayColors.TextSecondary, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        WinPlayAnimatedProgressBar(progress = progress, accent = accent, modifier = Modifier.fillMaxWidth())
                     }
                 }
-            }
 
-            if (stallDiagnosis != null) {
-                WinPlayGlassCard(accentColor = WinPlayColors.StatusGold, cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth().padding(12.dp)
-                    ) {
-                        Icon(WinPlayIcons.AiShield, contentDescription = null, tint = WinPlayColors.StatusGold, modifier = Modifier.size(18.dp))
-                        Text(stallDiagnosis, color = WinPlayColors.TextPrimary, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
-                        WinPlayPlasmaButton("AI Safe Mode", onAutoRecoverSafeMode, style = PlasmaButtonStyle.GOLD, compact = true)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    BootStepLine("1. Mount VFS & $activeModCount Mod Layer(s)", done = stage1Done, active = !stage1Done)
+                    BootStepLine("2. Package & Stream Runtime Assets", done = stage2Done, active = stage1Done && !stage2Done)
+                    BootStepLine(
+                        "3. Start Renderer${if (cheatsArmed) " + Trainer Hooks" else ""}",
+                        done = stage3Done,
+                        active = stage2Done && !stage3Done
+                    )
+                }
+
+                if (stallWarning != null) {
+                    Text(
+                        text = stallWarning,
+                        color = WinPlayColors.StatusGold,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (stallWarning != null || errorCount > 0) {
+                        WinPlayPlasmaButton(
+                            text = "Rebuild Pack",
+                            onClick = onRebuildAndRetry,
+                            icon = Icons.Rounded.Refresh,
+                            style = PlasmaButtonStyle.GOLD,
+                            compact = true
+                        )
                     }
+                    if (onOpenLogs != null) {
+                        WinPlayPlasmaButton(
+                            text = "Logs ($errorCount)",
+                            onClick = onOpenLogs,
+                            icon = Icons.Rounded.BugReport,
+                            style = PlasmaButtonStyle.GHOST,
+                            compact = true
+                        )
+                    }
+                    WinPlayPlasmaButton("Cancel", onCancel, style = PlasmaButtonStyle.GHOST, compact = true)
                 }
             }
         }
@@ -1170,30 +1134,17 @@ private fun AmoledBootSplash(
 }
 
 @Composable
-private fun BootMetaChip(text: String, tint: Color) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(WinPlayColors.SurfaceMid)
-            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(6.dp))
-            .padding(horizontal = 7.dp, vertical = 2.dp)
-    ) {
-        Text(text, color = tint, fontSize = 9.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace, maxLines = 1)
-    }
-}
-
-@Composable
-private fun BootStageRow(label: String, done: Boolean, active: Boolean) {
+private fun BootStepLine(label: String, done: Boolean, active: Boolean) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Icon(
             imageVector = if (done) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
             contentDescription = null,
             tint = when {
                 done -> WinPlayColors.StatusGreen
-                active -> Color.White
+                active -> WinPlayColors.AccentCyan
                 else -> WinPlayColors.TextMuted
             },
-            modifier = Modifier.size(12.dp)
+            modifier = Modifier.size(13.dp)
         )
         Text(
             text = label,
@@ -1215,9 +1166,9 @@ private fun GameRunnerHostScreen(
     game: GameEntity,
     launchUrl: String?,
     loadError: String?,
+    missingEnginePack: Boolean,
     rendererCrashedMessage: String?,
-    liveAiDiagnosis: AiDiagnosis?,
-    stallDiagnosis: String?,
+    stallWarning: String?,
     engineReady: Boolean,
     bootProgress: Float,
     bootStatus: String,
@@ -1237,15 +1188,14 @@ private fun GameRunnerHostScreen(
     memoryScanHits: List<MemoryScanHit>,
     consoleLogs: List<RuntimeConsoleEntry>,
     networkLogs: List<AssetTrafficEntry>,
-    selfHealEvents: List<SelfHealEvent>,
     controllersFlow: kotlinx.coroutines.flow.StateFlow<List<ConnectedControllerInfo>>,
     initialEditing: Boolean,
     initialCheatsDrawer: Boolean,
     onAttachWebView: (WebView) -> Unit,
     onNonRenPyPageFinished: () -> Unit,
     onRendererProcessGone: (Boolean) -> Unit,
-    onAutoRecoverSafeMode: () -> Unit,
-    onApplyAiDiagnosis: (AiDiagnosis) -> Unit,
+    onRebuildAndRetry: () -> Unit,
+    onOpenEnginesHub: () -> Unit,
     onVirtualKey: (String, Int, Boolean) -> Unit,
     onTouchLayoutChanged: (WinPlayTouchLayout) -> Unit,
     onSaveTouchLayout: () -> Unit,
@@ -1288,7 +1238,6 @@ private fun GameRunnerHostScreen(
         }
     }
 
-    // 3-Finger Stealth Tap Gesture (opens Cheats Drawer even with 0% visible button!)
     val stealthGestureMod = if (engineReady && cheatProfile.stealthThreeFingerGesture && !drawerOpen && !isEditingLayout) {
         Modifier.pointerInput(cheatProfile.stealthThreeFingerGesture) {
             awaitPointerEventScope {
@@ -1312,100 +1261,92 @@ private fun GameRunnerHostScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(WinPlayColors.AmoledBlack)
+            .background(WinPlayColors.ObsidianVoid)
             .then(stealthGestureMod)
     ) {
-        // Error / Renderer Crash Recovery Screen with Live AI Diagnosis (NEVER overlaps touch buttons!)
         val activeCrash = rendererCrashedMessage ?: loadError
         if (activeCrash != null) {
-            val diag = liveAiDiagnosis ?: remember(activeCrash) { WinPlaySelfHealer.analyzeErrorLog(activeCrash, game.id, game.title) }
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize().displayCutoutPadding().padding(20.dp)
             ) {
                 WinPlayGlassCard(
-                    accentColor = if (rendererCrashedMessage != null) WinPlayColors.StatusGold else WinPlayColors.StatusRed,
-                    cornerRadius = 18.dp,
-                    modifier = Modifier.fillMaxWidth(0.88f)
+                    accentColor = WinPlayColors.StatusRed,
+                    cornerRadius = 20.dp,
+                    modifier = Modifier.fillMaxWidth(0.90f)
                 ) {
                     Column(
                         horizontalAlignment = Alignment.Start,
-                        verticalArrangement = Arrangement.spacedBy(9.dp),
-                        modifier = Modifier.fillMaxWidth().padding(18.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(20.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
-                                Icon(
-                                    imageVector = WinPlayIcons.AiShield,
-                                    contentDescription = null,
-                                    tint = WinPlayColors.StatusGold,
-                                    modifier = Modifier.size(22.dp)
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = WinPlayColors.StatusRed,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (rendererCrashedMessage != null) "WebView Renderer Terminated" else "Launch Error",
+                                    color = WinPlayColors.TextPrimary,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = diag.title,
-                                    color = Color.White,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    text = "${game.title} • ${EngineType.byId(game.engineTypeId).displayName}",
+                                    color = WinPlayColors.TextSecondary,
+                                    fontSize = 11.5.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Text(
-                                text = "${diag.confidencePercent}% AI MATCH",
-                                color = WinPlayColors.StatusGold,
-                                fontSize = 9.sp,
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold
-                            )
                         }
-                        Text(diag.rootCause, color = WinPlayColors.TextPrimary, fontSize = 11.5.sp, lineHeight = 15.sp)
-                        Text("Recommended Fix: ${diag.recommendedFix}", color = WinPlayColors.StatusGreen, fontSize = 11.sp, lineHeight = 14.5.sp)
+
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(WinPlayColors.AmoledBlack)
-                                .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
-                                .padding(10.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(WinPlayColors.ObsidianVoid)
+                                .border(1.dp, WinPlayColors.GlassBorderSubtle, RoundedCornerShape(12.dp))
+                                .padding(12.dp)
                         ) {
                             Text(
-                                text = activeCrash.take(420),
-                                color = WinPlayColors.TextSecondary,
-                                fontSize = 10.sp,
+                                text = activeCrash.take(700),
+                                color = WinPlayColors.TextPrimary,
+                                fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
-                                maxLines = 5,
+                                lineHeight = 15.5.sp,
+                                maxLines = 8,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Spacer(Modifier.height(2.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            val showPrimaryAiBtn = diag.action != AiRepairAction.NONE &&
-                                diag.action != AiRepairAction.SWITCH_LOW_RAM_SAFE_MODE
-                            if (showPrimaryAiBtn) {
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (missingEnginePack) {
                                 WinPlayPlasmaButton(
-                                    text = diag.actionLabel,
-                                    onClick = { onApplyAiDiagnosis(diag) },
-                                    icon = WinPlayIcons.AiShield,
-                                    style = PlasmaButtonStyle.EMERALD,
+                                    text = "Open Engines",
+                                    onClick = onOpenEnginesHub,
+                                    icon = WinPlayIcons.EngineHub,
+                                    style = PlasmaButtonStyle.PRIMARY,
                                     compact = true
                                 )
                             } else {
                                 WinPlayPlasmaButton(
-                                    text = "Retry Safe Mode",
-                                    onClick = onAutoRecoverSafeMode,
-                                    icon = WinPlayIcons.AiShield,
-                                    style = PlasmaButtonStyle.GOLD,
+                                    text = "Rebuild & Retry",
+                                    onClick = onRebuildAndRetry,
+                                    icon = Icons.Rounded.DeleteSweep,
+                                    style = PlasmaButtonStyle.EMERALD,
                                     compact = true
                                 )
                             }
-                            if (consoleLogs.isNotEmpty() || activeCrash.isNotBlank()) {
-                                WinPlayPlasmaButton("Copy Error", onCopyLogs, icon = Icons.Rounded.ContentCopy, style = PlasmaButtonStyle.GHOST, compact = true)
-                            }
-                            WinPlayPlasmaButton("Library", onExit, style = PlasmaButtonStyle.PRIMARY, compact = true)
+                            WinPlayPlasmaButton("Copy Error", onCopyLogs, icon = Icons.Rounded.ContentCopy, style = PlasmaButtonStyle.GHOST, compact = true)
+                            WinPlayPlasmaButton("Library", onExit, style = PlasmaButtonStyle.GHOST, compact = true)
                         }
                     }
                 }
@@ -1413,7 +1354,6 @@ private fun GameRunnerHostScreen(
             return@Box
         }
 
-        // 1. Live WebView Layer (re-mounts cleanly on reloadNonce!)
         if (launchUrl != null && bridge != null) {
             androidx.compose.runtime.key(reloadNonce) {
                 AndroidView(
@@ -1421,10 +1361,7 @@ private fun GameRunnerHostScreen(
                     factory = { ctx ->
                         WebView(ctx).apply {
                             setBackgroundColor(AndroidColor.BLACK)
-                            setLayerType(
-                                if (perfProfile.rendererBackend == "SOFTWARE") View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
-                                null
-                            )
+                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
                             settings.apply {
                                 javaScriptEnabled = true
                                 domStorageEnabled = true
@@ -1461,7 +1398,7 @@ private fun GameRunnerHostScreen(
 
                                 override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
                                     onRendererProcessGone(detail?.didCrash() == true)
-                                    return true // Handled! Prevents Android from silently exiting back to Library!
+                                    return true
                                 }
                             }
                             onAttachWebView(this)
@@ -1472,7 +1409,6 @@ private fun GameRunnerHostScreen(
             }
         }
 
-        // Optional Battery Saver AMOLED Night Dim Layer (non-blocking touch pass-through!)
         if (engineReady && perfProfile.batterySaverMode) {
             Box(
                 modifier = Modifier
@@ -1481,7 +1417,6 @@ private fun GameRunnerHostScreen(
             )
         }
 
-        // 2. Virtual Touch Controls (strictly gated behind engineReady)
         if (engineReady) {
             VirtualTouchOverlay(
                 layout = touchLayout,
@@ -1496,7 +1431,6 @@ private fun GameRunnerHostScreen(
             )
         }
 
-        // 3. DEDICATED NON-OVERLAPPING SAFE-AREA HUD SLOTS (ZERO ICON COLLISION!)
         if (engineReady && !isEditingLayout && !drawerOpen) {
             Box(
                 modifier = Modifier
@@ -1504,16 +1438,15 @@ private fun GameRunnerHostScreen(
                     .displayCutoutPadding()
                     .padding(10.dp)
             ) {
-                // SLOT A — TOP-LEFT: Pure Menu Trigger ONLY (never shares space with FPS!)
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .size(34.dp)
-                        .alpha(0.38f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xD9000000))
-                        .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
+                        .size(36.dp)
+                        .alpha(0.45f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(WinPlayColors.ObsidianCard.copy(alpha = 0.88f))
+                        .border(1.dp, WinPlayColors.GlassBorderStrong, RoundedCornerShape(11.dp))
                         .clickable {
                             drawerTab = 0
                             drawerOpen = true
@@ -1523,20 +1456,19 @@ private fun GameRunnerHostScreen(
                     Icon(WinPlayIcons.MenuDeck, contentDescription = "Console Menu", tint = Color.White, modifier = Modifier.size(16.dp))
                 }
 
-                // SLOT B — TOP-CENTER: Dedicated Telemetry Capsule ONLY (strictly separated from Menu & Cheats!)
                 if (perfProfile.showFpsHud || perfProfile.showExtendedTelemetry) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier
                             .align(Alignment.TopCenter)
-                            .alpha(0.36f)
+                            .alpha(0.42f)
                             .clip(CircleShape)
-                            .background(Color(0xCC000000))
-                            .border(1.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                            .background(WinPlayColors.ObsidianCard.copy(alpha = 0.88f))
+                            .border(1.dp, WinPlayColors.GlassBorderSubtle, CircleShape)
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Icon(WinPlayIcons.TelemetryPulse, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(11.dp))
+                        Icon(WinPlayIcons.TelemetryPulse, contentDescription = null, tint = WinPlayColors.AccentCyan, modifier = Modifier.size(11.dp))
                         val telemetryText = if (perfProfile.showExtendedTelemetry) {
                             "${fps}fps • ${ramMb}MB • ${"%.1f".format(tempC)}°C"
                         } else {
@@ -1546,8 +1478,6 @@ private fun GameRunnerHostScreen(
                     }
                 }
 
-                // SLOT C — TOP-RIGHT / BOTTOM-RIGHT / BOTTOM-LEFT: Dedicated Stealth Cheat Trigger
-                // (Explicitly never uses Top-Left so it can NEVER collide with Slot A Menu!)
                 val cheatCornerAlignment = when (cheatProfile.stealthCornerPosition.uppercase()) {
                     "BOTTOM_RIGHT" -> Alignment.BottomEnd
                     "BOTTOM_LEFT" -> Alignment.BottomStart
@@ -1559,11 +1489,11 @@ private fun GameRunnerHostScreen(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .align(cheatCornerAlignment)
-                        .size(34.dp)
+                        .size(36.dp)
                         .alpha(cheatAlpha)
                         .clip(CircleShape)
-                        .background(Color(0xD9000000))
-                        .border(1.dp, if (cheatProfile.masterEnabled) WinPlayColors.StatusGold else Color.White.copy(alpha = 0.30f), CircleShape)
+                        .background(WinPlayColors.ObsidianCard.copy(alpha = 0.88f))
+                        .border(1.dp, if (cheatProfile.masterEnabled) WinPlayColors.StatusGold else WinPlayColors.GlassBorderStrong, CircleShape)
                         .clickable {
                             drawerTab = 1
                             drawerOpen = true
@@ -1580,14 +1510,13 @@ private fun GameRunnerHostScreen(
             }
         }
 
-        // 4. SINGLE Unified Pure-Black Boot Splash — smoothly dissolves on first rendered frame!
         AnimatedVisibility(
             visible = !engineReady && activeCrash == null,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(260)),
             modifier = Modifier.fillMaxSize()
         ) {
-            AmoledBootSplash(
+            ObsidianBootSplash(
                 game = game,
                 status = bootStatus,
                 modeTag = bootModeTag,
@@ -1595,8 +1524,8 @@ private fun GameRunnerHostScreen(
                 activeModCount = activeModCount,
                 cheatsArmed = cheatProfile.masterEnabled,
                 errorCount = consoleLogs.count { it.level == "ERROR" || it.level == "CRASH" },
-                stallDiagnosis = stallDiagnosis,
-                onAutoRecoverSafeMode = onAutoRecoverSafeMode,
+                stallWarning = stallWarning,
+                onRebuildAndRetry = onRebuildAndRetry,
                 onOpenLogs = {
                     drawerTab = 4
                     drawerOpen = true
@@ -1605,14 +1534,13 @@ private fun GameRunnerHostScreen(
             )
         }
 
-        // 5. Pure Black AMOLED 5-Tab In-Game Console Drawer
         AnimatedVisibility(
             visible = drawerOpen,
             enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { -it }) + fadeOut(),
             modifier = Modifier.align(Alignment.CenterStart)
         ) {
-            AmoledInGameDrawer(
+            ObsidianInGameDrawer(
                 gameTitle = game.title,
                 activeModCount = activeModCount,
                 selectedTab = drawerTab,
@@ -1627,7 +1555,6 @@ private fun GameRunnerHostScreen(
                 memoryScanHits = memoryScanHits,
                 consoleLogs = consoleLogs,
                 networkLogs = networkLogs,
-                selfHealEvents = selfHealEvents,
                 onClose = { drawerOpen = false },
                 onToggleTouchControls = { enabled ->
                     onTouchLayoutChanged(touchLayout.copy(enabled = enabled))
@@ -1656,9 +1583,9 @@ private fun GameRunnerHostScreen(
                 onRefreshRpgState = onRefreshRpgState,
                 onPatchRpgState = onPatchRpgState,
                 onCopyLogs = onCopyLogs,
-                onApplyAiDiagnosis = { diag ->
+                onRebuildAndRetry = {
                     drawerOpen = false
-                    onApplyAiDiagnosis(diag)
+                    onRebuildAndRetry()
                 },
                 onReload = {
                     drawerOpen = false
@@ -1682,7 +1609,7 @@ private fun GameRunnerHostScreen(
 }
 
 @Composable
-private fun AmoledInGameDrawer(
+private fun ObsidianInGameDrawer(
     gameTitle: String,
     activeModCount: Int,
     selectedTab: Int,
@@ -1694,7 +1621,6 @@ private fun AmoledInGameDrawer(
     memoryScanHits: List<MemoryScanHit>,
     consoleLogs: List<RuntimeConsoleEntry>,
     networkLogs: List<AssetTrafficEntry>,
-    selfHealEvents: List<SelfHealEvent>,
     onClose: () -> Unit,
     onToggleTouchControls: (Boolean) -> Unit,
     onOpenLayoutEditor: () -> Unit,
@@ -1711,18 +1637,18 @@ private fun AmoledInGameDrawer(
     onRefreshRpgState: () -> Unit,
     onPatchRpgState: (String, String, String) -> Unit,
     onCopyLogs: () -> Unit,
-    onApplyAiDiagnosis: (AiDiagnosis) -> Unit,
+    onRebuildAndRetry: () -> Unit,
     onReload: () -> Unit,
     onExit: () -> Unit
 ) {
     Column(
         modifier = Modifier
             .fillMaxHeight()
-            .width(344.dp)
-            .background(WinPlayColors.AmoledBlack)
-            .border(1.dp, WinPlayColors.HairlineBorder)
+            .width(348.dp)
+            .background(WinPlayColors.ObsidianBase)
+            .border(1.dp, WinPlayColors.GlassBorderStrong)
             .displayCutoutPadding()
-            .padding(12.dp)
+            .padding(14.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1730,8 +1656,8 @@ private fun AmoledInGameDrawer(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(gameTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("WinPlay v3 • $activeModCount mod(s) • ${selfHealEvents.size} AI heal(s)", color = WinPlayColors.TextSecondary, fontSize = 10.sp)
+                Text(gameTitle, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("WinPlay v4.0 • $activeModCount mod(s)", color = WinPlayColors.AccentCyan, fontSize = 10.5.sp)
             }
             IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
@@ -1742,18 +1668,17 @@ private fun AmoledInGameDrawer(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.padding(vertical = 8.dp)
         ) {
-            item { WinPlayFilterPill("Controls", selectedTab == 0, { onSelectTab(0) }) }
+            item { WinPlayFilterPill("Controls", selectedTab == 0, { onSelectTab(0) }, WinPlayColors.AccentIndigo) }
             item { WinPlayFilterPill("Cheats", selectedTab == 1, { onSelectTab(1) }, WinPlayColors.StatusGold) }
             item { WinPlayFilterPill("Scanner", selectedTab == 2, { onSelectTab(2) }, WinPlayColors.StatusGreen) }
-            item { WinPlayFilterPill("Net (${networkLogs.size})", selectedTab == 3, { onSelectTab(3) }, WinPlayColors.AccentBlue) }
-            item { WinPlayFilterPill("AI & Logs (${consoleLogs.size})", selectedTab == 4, { onSelectTab(4) }, WinPlayColors.StatusRed) }
+            item { WinPlayFilterPill("Net (${networkLogs.size})", selectedTab == 3, { onSelectTab(3) }, WinPlayColors.AccentCyan) }
+            item { WinPlayFilterPill("Logs (${consoleLogs.size})", selectedTab == 4, { onSelectTab(4) }, WinPlayColors.StatusRed) }
         }
 
         when (selectedTab) {
             0 -> {
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
                     item {
-                        // Quick Save State & Bookmark Strip
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             WinPlayPlasmaButton("Quick Save (F5)", { onQuickMacroKey("F5", 116) }, Modifier.weight(1f), Icons.Rounded.Save, PlasmaButtonStyle.EMERALD, compact = true)
                             WinPlayPlasmaButton("Quick Load (F9)", { onQuickMacroKey("F9", 120) }, Modifier.weight(1f), Icons.Rounded.Refresh, PlasmaButtonStyle.GHOST, compact = true)
@@ -1791,9 +1716,14 @@ private fun AmoledInGameDrawer(
                             }
                         }
                     }
-                    item { WinPlayPlasmaButton("Reload Game Engine", onReload, Modifier.fillMaxWidth(), Icons.Rounded.Refresh, PlasmaButtonStyle.GHOST, compact = true) }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            WinPlayPlasmaButton("Reload", onReload, Modifier.weight(1f), Icons.Rounded.Refresh, PlasmaButtonStyle.GHOST, compact = true)
+                            WinPlayPlasmaButton("Rebuild Pack", onRebuildAndRetry, Modifier.weight(1f), Icons.Rounded.DeleteSweep, PlasmaButtonStyle.GOLD, compact = true)
+                        }
+                    }
                 }
-                HorizontalDivider(color = WinPlayColors.HairlineBorder, modifier = Modifier.padding(vertical = 8.dp))
+                HorizontalDivider(color = WinPlayColors.GlassBorderSubtle, modifier = Modifier.padding(vertical = 8.dp))
                 WinPlayPlasmaButton("Exit to Library", onExit, Modifier.fillMaxWidth(), Icons.Rounded.ExitToApp, PlasmaButtonStyle.DANGER, compact = true)
             }
 
@@ -1811,18 +1741,17 @@ private fun AmoledInGameDrawer(
             )
 
             3 -> {
-                // Live Asset Network Waterfall Monitor (Feature #55)
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("LIVE ASSET STREAM WATERFALL", color = WinPlayColors.AccentBlue, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
+                    Text("LIVE ASSET STREAM WATERFALL", color = WinPlayColors.AccentCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
                     Spacer(Modifier.height(6.dp))
                     LazyColumn(
                         verticalArrangement = Arrangement.spacedBy(5.dp),
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(WinPlayColors.SurfaceLow)
-                            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
-                            .padding(8.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WinPlayColors.ObsidianVoid)
+                            .border(1.dp, WinPlayColors.GlassBorderSubtle, RoundedCornerShape(12.dp))
+                            .padding(10.dp)
                     ) {
                         if (networkLogs.isEmpty()) {
                             item { Text("No local HTTP requests logged yet.", color = WinPlayColors.TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
@@ -1832,7 +1761,7 @@ private fun AmoledInGameDrawer(
                                 req.statusCode >= 400 -> WinPlayColors.StatusRed
                                 req.source == "RPA" -> WinPlayColors.StatusGreen
                                 req.source == "MOD" -> WinPlayColors.StatusGold
-                                else -> WinPlayColors.AccentBlue
+                                else -> WinPlayColors.AccentCyan
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1850,54 +1779,12 @@ private fun AmoledInGameDrawer(
             }
 
             4 -> {
-                // WinPlay Advanced AI Doctor + Self-Healing Feed + Console Tracebacks
-                val latestErrText = remember(consoleLogs.size) {
-                    consoleLogs.filter { it.level == "CRASH" || it.level == "ERROR" }
-                        .takeLast(5)
-                        .joinToString("\n") { it.message }
-                }
-                val liveDiag = remember(latestErrText) {
-                    if (latestErrText.isNotBlank()) WinPlaySelfHealer.analyzeErrorLog(latestErrText) else null
-                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (liveDiag != null) {
-                        WinPlayGlassCard(accentColor = WinPlayColors.StatusGold, cornerRadius = 11.dp, modifier = Modifier.fillMaxWidth()) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                    Text("AI Doctor: ${liveDiag.title}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Text("${liveDiag.confidencePercent}%", color = WinPlayColors.StatusGold, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
-                                }
-                                Text(liveDiag.recommendedFix, color = WinPlayColors.StatusGreen, fontSize = 10.sp)
-                                if (liveDiag.action != AiRepairAction.NONE) {
-                                    WinPlayPlasmaButton(
-                                        text = "Apply AI Fix: ${liveDiag.actionLabel}",
-                                        onClick = { onApplyAiDiagnosis(liveDiag) },
-                                        icon = WinPlayIcons.AiShield,
-                                        style = PlasmaButtonStyle.EMERALD,
-                                        compact = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (selfHealEvents.isNotEmpty()) {
-                        WinPlayGroupedCard(title = "WinPlay AI Auto-Fixes (${selfHealEvents.size})") {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                selfHealEvents.takeLast(4).asReversed().forEach { ev ->
-                                    Column {
-                                        Text("${ev.category}: ${ev.issueDetected}", color = WinPlayColors.StatusGold, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
-                                        Text("→ ${ev.fixApplied}", color = WinPlayColors.StatusGreen, fontSize = 10.sp)
-                                    }
-                                }
-                            }
-                        }
-                    }
                     Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(WinPlayIcons.AiShield, contentDescription = null, tint = WinPlayColors.StatusGold, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Rounded.BugReport, contentDescription = null, tint = WinPlayColors.StatusRed, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Console & Tracebacks", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Console & Tracebacks", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
                         IconButton(onClick = onCopyLogs, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = Color.White, modifier = Modifier.size(16.dp))
@@ -1907,10 +1794,10 @@ private fun AmoledInGameDrawer(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(WinPlayColors.SurfaceLow)
-                            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
-                            .padding(8.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(WinPlayColors.ObsidianVoid)
+                            .border(1.dp, WinPlayColors.GlassBorderSubtle, RoundedCornerShape(12.dp))
+                            .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (consoleLogs.isEmpty()) {
@@ -1924,6 +1811,10 @@ private fun AmoledInGameDrawer(
                             }
                             Text("[${entry.level}] ${entry.message}", color = tint, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
                         }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        WinPlayPlasmaButton("Rebuild Pack", onRebuildAndRetry, Modifier.weight(1f), Icons.Rounded.DeleteSweep, PlasmaButtonStyle.GOLD, compact = true)
+                        WinPlayPlasmaButton("Copy Logs", onCopyLogs, Modifier.weight(1f), Icons.Rounded.ContentCopy, PlasmaButtonStyle.GHOST, compact = true)
                     }
                 }
             }

@@ -26,7 +26,6 @@ data class WinPlayAppSettings(
     val libraryGridView: Boolean = true,
     val librarySortMode: String = "RECENT",
     val ambientAnimations: Boolean = true,
-    val autoSelfHeal: Boolean = true,
     val defaultFpsCap: Int = 60,
     val batterySaverGlobal: Boolean = false,
     val gamepadUiNavigation: Boolean = true,
@@ -53,7 +52,6 @@ class WinPlaySettingsStore(private val context: Context) {
         val LIBRARY_GRID = booleanPreferencesKey("library_grid_view")
         val LIBRARY_SORT = stringPreferencesKey("library_sort_mode")
         val AMBIENT_ANIM = booleanPreferencesKey("ambient_animations")
-        val AUTO_SELF_HEAL = booleanPreferencesKey("auto_self_heal")
         val DEFAULT_FPS_CAP = intPreferencesKey("default_fps_cap")
         val BATTERY_SAVER = booleanPreferencesKey("battery_saver_global")
         val GAMEPAD_UI_NAV = booleanPreferencesKey("gamepad_ui_nav")
@@ -78,7 +76,6 @@ class WinPlaySettingsStore(private val context: Context) {
             libraryGridView = p[Keys.LIBRARY_GRID] ?: true,
             librarySortMode = p[Keys.LIBRARY_SORT] ?: "RECENT",
             ambientAnimations = p[Keys.AMBIENT_ANIM] ?: true,
-            autoSelfHeal = p[Keys.AUTO_SELF_HEAL] ?: true,
             defaultFpsCap = p[Keys.DEFAULT_FPS_CAP] ?: 60,
             batterySaverGlobal = p[Keys.BATTERY_SAVER] ?: false,
             gamepadUiNavigation = p[Keys.GAMEPAD_UI_NAV] ?: true,
@@ -98,7 +95,6 @@ class WinPlaySettingsStore(private val context: Context) {
     suspend fun setLibraryGridView(v: Boolean) = context.winPlayDataStore.edit { it[Keys.LIBRARY_GRID] = v }
     suspend fun setLibrarySortMode(mode: String) = context.winPlayDataStore.edit { it[Keys.LIBRARY_SORT] = mode }
     suspend fun setAmbientAnimations(v: Boolean) = context.winPlayDataStore.edit { it[Keys.AMBIENT_ANIM] = v }
-    suspend fun setAutoSelfHeal(v: Boolean) = context.winPlayDataStore.edit { it[Keys.AUTO_SELF_HEAL] = v }
     suspend fun setDefaultFpsCap(cap: Int) = context.winPlayDataStore.edit { it[Keys.DEFAULT_FPS_CAP] = cap }
     suspend fun setBatterySaverGlobal(v: Boolean) = context.winPlayDataStore.edit { it[Keys.BATTERY_SAVER] = v }
     suspend fun setGamepadUiNavigation(v: Boolean) = context.winPlayDataStore.edit { it[Keys.GAMEPAD_UI_NAV] = v }

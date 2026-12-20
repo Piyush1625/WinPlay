@@ -9,9 +9,6 @@ val WinPlayJson = Json {
     prettyPrint = false
 }
 
-/**
- * Strongly typed launch request passed from WinPlay Core to an external Engine Plugin APK.
- */
 @Serializable
 data class WinPlayLaunchRequest(
     val gameTitle: String,
@@ -28,9 +25,6 @@ data class WinPlayLaunchRequest(
     val debugMode: Boolean = false
 )
 
-/**
- * Result returned by an external Engine Plugin APK when a game session finishes or crashes.
- */
 @Serializable
 data class WinPlayLaunchResult(
     val cleanExit: Boolean,
@@ -39,20 +33,14 @@ data class WinPlayLaunchResult(
     val playDurationMs: Long = 0L
 )
 
-/**
- * Single draggable virtual touch button or macro key in the overlay editor.
- */
 @Serializable
 data class TouchControlSpec(
     val id: String,
     val label: String,
-    /** Normalized screen position 0.0..1.0 (resolution & orientation adaptive). */
     val xFraction: Float,
     val yFraction: Float,
     val scale: Float = 1.0f,
-    /** DOM key name (e.g. "Enter", "Escape", "Shift", "z", "x", "F5"). */
     val domKey: String,
-    /** Legacy DOM keyCode for RPG Maker MV/MZ Input._onKeyDown compatibility. */
     val legacyKeyCode: Int,
     val visible: Boolean = true,
     val isDpad: Boolean = false,
@@ -114,10 +102,6 @@ data class WinPlayTouchLayout(
     }
 }
 
-/**
- * Physical Bluetooth / USB Gamepad (Xbox, PlayStation, Switch Pro, generic HID) button remapping.
- * Maps Android KeyEvent.KEYCODE_* integer -> DOM key binding.
- */
 @Serializable
 data class KeyBinding(
     val androidKeyCode: Int,
@@ -134,54 +118,46 @@ data class WinPlayGamepadProfile(
     val bindings: List<KeyBinding> = defaultBindings()
 ) {
     companion object {
-        // Uses literal Android KeyEvent constants so pure JVM unit tests need zero Android stubs.
         fun defaultBindings(): List<KeyBinding> = listOf(
-            KeyBinding(96, "A / Cross", "z", 90),           // KEYCODE_BUTTON_A
-            KeyBinding(97, "B / Circle", "x", 88),          // KEYCODE_BUTTON_B
-            KeyBinding(99, "X / Square", "Shift", 16),      // KEYCODE_BUTTON_X
-            KeyBinding(100, "Y / Triangle", "Escape", 27),  // KEYCODE_BUTTON_Y
-            KeyBinding(102, "L1 / LB", "PageUp", 33),       // KEYCODE_BUTTON_L1
-            KeyBinding(103, "R1 / RB", "PageDown", 34),     // KEYCODE_BUTTON_R1
-            KeyBinding(108, "Start / Options", "Enter", 13),// KEYCODE_BUTTON_START
-            KeyBinding(109, "Select / Share", "Control", 17),// KEYCODE_BUTTON_SELECT
-            KeyBinding(19, "D-Pad Up", "ArrowUp", 38),      // KEYCODE_DPAD_UP
-            KeyBinding(20, "D-Pad Down", "ArrowDown", 40),  // KEYCODE_DPAD_DOWN
-            KeyBinding(21, "D-Pad Left", "ArrowLeft", 37),  // KEYCODE_DPAD_LEFT
-            KeyBinding(22, "D-Pad Right", "ArrowRight", 39) // KEYCODE_DPAD_RIGHT
+            KeyBinding(96, "A / Cross", "z", 90),
+            KeyBinding(97, "B / Circle", "x", 88),
+            KeyBinding(99, "X / Square", "Shift", 16),
+            KeyBinding(100, "Y / Triangle", "Escape", 27),
+            KeyBinding(102, "L1 / LB", "PageUp", 33),
+            KeyBinding(103, "R1 / RB", "PageDown", 34),
+            KeyBinding(108, "Start / Options", "Enter", 13),
+            KeyBinding(109, "Select / Share", "Control", 17),
+            KeyBinding(19, "D-Pad Up", "ArrowUp", 38),
+            KeyBinding(20, "D-Pad Down", "ArrowDown", 40),
+            KeyBinding(21, "D-Pad Left", "ArrowLeft", 37),
+            KeyBinding(22, "D-Pad Right", "ArrowRight", 39)
         )
 
         fun defaultRpgMaker(): WinPlayGamepadProfile = WinPlayGamepadProfile()
     }
 }
 
-/**
- * Per-Game Performance, Streaming, Graphics & Self-Healing Overrides (WinPlay v3.0).
- */
 @Serializable
 data class WinPlayPerformanceProfile(
-    val orientationMode: String = "LANDSCAPE", // LANDSCAPE, PORTRAIT, AUTO
-    val rendererBackend: String = "WEBGL_AUTO", // WEBGL_AUTO, CANVAS_2D, SOFTWARE
-    val targetFpsCap: Int = 60,                 // 0 = uncapped, 30 = battery saver, 60 = paced, 120
-    val audioLatencyMode: String = "BALANCED",  // LOW, BALANCED, COMPAT
+    val orientationMode: String = "LANDSCAPE",
+    val rendererBackend: String = "WEBGL_AUTO",
+    val targetFpsCap: Int = 60,
+    val audioLatencyMode: String = "BALANCED",
     val showFpsHud: Boolean = true,
-    val showExtendedTelemetry: Boolean = false, // FPS + RAM MB + Temp °C pill
-    val resolutionScale: Float = 1.0f,          // 0.5f..1.0f GPU render resolution multiplier
-    val batterySaverMode: Boolean = false,      // 30 FPS cap + AMOLED night dim overlay
-    val renpyProgressiveStreaming: Boolean = true, // Stream large media/RPA on-demand for ~2s instant boot
-    val enableWasmDiskCache: Boolean = true,    // Cache immutable WASM runtime binaries
-    val videoFallbackShim: Boolean = true,      // Graceful skip/fallback for unsupported PC video codecs
-    val selfHealEnabled: Boolean = true,        // Autonomous error/OOM/404/120Hz self-healing
+    val showExtendedTelemetry: Boolean = false,
+    val resolutionScale: Float = 1.0f,
+    val batterySaverMode: Boolean = false,
+    val renpyProgressiveStreaming: Boolean = true,
+    val bundleGameRenPyRuntime: Boolean = false,
+    val enableWasmDiskCache: Boolean = true,
+    val videoFallbackShim: Boolean = true,
+    val enableAssetExtensionFallback: Boolean = false,
     val enableCoopCoep: Boolean = true,
     val enableCaseInsensitiveVfs: Boolean = true,
     val enableNwJsPolyfill: Boolean = true,
     val customUserAgent: String = ""
 )
 
-/**
- * Per-Game Universal Cheat Engine, Memory Scanner & Stealth Trainer Settings (WinPlay v3.0).
- * Enforced live inside WinPlay's built-in Web / RPG Maker / Ren'Py runtimes
- * and forwarded to compatible external Engine Plugin APKs.
- */
 @Serializable
 data class WinPlayCheatProfile(
     val masterEnabled: Boolean = false,
@@ -190,32 +166,25 @@ data class WinPlayCheatProfile(
     val unlimitedLife: Boolean = false,
     val unlimitedGold: Boolean = false,
     val infiniteMpTp: Boolean = false,
-    val xpMultiplier: Float = 1.0f,             // 1f, 2f, 5f, 10f
-    val freeShopping: Boolean = false,          // Zero-cost shops / prevent currency decrease
-    val alwaysCritMaxStats: Boolean = false,    // 100% Crit & boosted ATK/DEF/AGI
+    val xpMultiplier: Float = 1.0f,
+    val freeShopping: Boolean = false,
+    val alwaysCritMaxStats: Boolean = false,
     val oneHitKill: Boolean = false,
     val noEncounters: Boolean = false,
     val walkThroughWalls: Boolean = false,
-    val instantEscapeBattle: Boolean = false,   // 100% escape / instant battle exit
+    val instantEscapeBattle: Boolean = false,
     val speedMultiplier: Float = 1.0f,
     val renpyDevConsole: Boolean = false,
     val renpyForceSkip: Boolean = false,
-    val renpyUnlockGallery: Boolean = false,    // Unlock CG gallery & persistent flags
-    val renpyForceRollback: Boolean = false,    // Force-enable dialogue rollback everywhere
-    val autoBackupBeforeInject: Boolean = true, // Snapshot saves before destructive cheats
-    /** Freeze-locked variables (variableName -> locked numeric/string value). */
+    val renpyUnlockGallery: Boolean = false,
+    val renpyForceRollback: Boolean = false,
+    val autoBackupBeforeInject: Boolean = true,
     val pinnedFreezeVars: Map<String, String> = emptyMap(),
-    /** Stealth in-game corner trigger opacity (0.05..0.85) — kept nearly invisible by default. */
     val stealthCornerOpacity: Float = 0.16f,
-    /** Corner placement: TOP_RIGHT, BOTTOM_RIGHT, BOTTOM_LEFT (never overlaps Top-Left Menu!). */
     val stealthCornerPosition: String = "TOP_RIGHT",
-    /** Optional 3-finger tap anywhere in-game to open Cheats with 0% visible HUD button! */
     val stealthThreeFingerGesture: Boolean = true
 )
 
-/**
- * GitHub-hosted Plugin Hub Manifest schema (`hub/plugins.json`).
- */
 @Serializable
 data class WinPlayPluginHubManifest(
     val schemaVersion: Int = 1,
@@ -239,6 +208,5 @@ data class WinPlayPluginCatalogEntry(
     val sizeBytes: Long = 0L,
     val runtimeTag: String = "",
     val repositoryUrl: String = "",
-    /** "RUNTIME_PACK" (direct in-app ZIP engine extraction) or "APK_PLUGIN" (direct in-app APK download + install). */
     val packageType: String = "APK_PLUGIN"
 )

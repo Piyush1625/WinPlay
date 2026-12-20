@@ -7,8 +7,11 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.concurrent.withLock
 
 data class RenPyPackResult(
     val zipFile: File,
@@ -24,30 +27,26 @@ data class RenPyPackResult(
     val elapsedMs: Long
 )
 
-/**
- * High-Speed Ren'Py Instant Boot Packager (WinPlay v3.1).
- *
- * CRITICAL REN'PY WEB BOOT REQUIREMENTS (100% Verified against upstream `distribute.rpy`):
- * 1. `main.py` MUST exist at the root of `game.zip` (`//main.py`), copied from the game's
- *    `<GameName>.py` / `renpy.py` or synthesized from the official Ren'Py bootstrapper!
- * 2. `renpy/` (pure-Python runtime + `renpy/common/`) MUST exist at the root of `game.zip`
- *    (excluding native `.pyd`/`.dll`/`.so` and mismatched `__pycache__` `.pyc` files).
- * 3. `game/` scripts, GUI, fonts, small SFX, `_placeholders/`, empty MEMFS dirs, and official
- *    `game/renpyweb_remote_files.txt` are packed into a compact ~6–22 MB `game.zip` in ~1–3s,
- *    while gigabytes of images/music/voice/video/`.rpa` media stream on-demand over `127.0.0.1`!
- */
 object RenPyWebPackBuilder {
 
     private const val PROGRESSIVE_SIZE_THRESHOLD_BYTES = 24L * 1024L * 1024L
     private const val SMALL_SFX_INLINE_LIMIT_BYTES = 96L * 1024L
-    private const val PACK_FORMAT_VERSION = "v4mainpy"
+    private const val PACK_FORMAT_VERSION = "v40wasm"
 
     private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp", "gif")
     private val AUDIO_EXTS = setOf("ogg", "oga", "mp3", "opus", "wav", "m4a", "flac")
     private val VIDEO_EXTS = setOf("webm", "mp4", "ogv", "mkv", "avi")
     private val EXCLUDED_ENGINE_EXTS = setOf("pyd", "dll", "so", "dylib", "exe", "pyo", "bat", "sh")
 
-    /** Official upstream Ren'Py `renpy.py` (`main.py`) fallback when a game folder lacks a root `.py` launcher. */
+    private val gameLocks = ConcurrentHashMap<String, ReentrantLock>()
+    private val globalCacheLock = ReentrantLock()
+
+    private fun lockFor(gameId: String): ReentrantLock =
+        gameLocks.computeIfAbsent(gameId) { ReentrantLock() }
+
+    fun defaultPacksRoot(context: Context): File =
+        File(context.noBackupFilesDir, "winplay_packs").apply { mkdirs() }
+
     internal val OFFICIAL_MAIN_PY: String = """
         #!/usr/bin/env python
         from __future__ import print_function, absolute_import
@@ -63,8 +62,14 @@ object RenPyWebPackBuilder {
             return basedir
 
         def path_to_common(renpy_base):
-            p = os.path.join(renpy_base, "renpy", "common")
-            return p if os.path.isdir(p) else None
+            for candidate in [
+                os.path.join(renpy_base, "renpy", "common"),
+                "/renpy/common",
+                os.path.join(os.getcwd(), "renpy", "common")
+            ]:
+                if os.path.isdir(candidate):
+                    return candidate
+            return None
 
         def path_to_saves(gamedir, save_directory=None):
             import renpy
@@ -107,6 +112,7 @@ object RenPyWebPackBuilder {
         gameRoot: File,
         modDirs: List<File>,
         cacheRoot: File,
+        bundleGameRenPyDir: Boolean = false,
         context: Context? = null,
         treeUriString: String? = null,
         onProgress: (Float, String) -> Unit = { _, _ -> }
@@ -116,6 +122,7 @@ object RenPyWebPackBuilder {
         modDirs = modDirs,
         cacheRoot = cacheRoot,
         progressiveStreaming = true,
+        bundleGameRenPyDir = bundleGameRenPyDir,
         context = context,
         treeUriString = treeUriString,
         onProgress = onProgress
@@ -128,132 +135,139 @@ object RenPyWebPackBuilder {
         cacheRoot: File,
         progressiveStreaming: Boolean = true,
         forceRebuild: Boolean = false,
+        bundleGameRenPyDir: Boolean = false,
         context: Context? = null,
         treeUriString: String? = null,
         onProgress: (Float, String) -> Unit = { _, _ -> }
-    ): Result<RenPyPackResult> = runCatching {
-        val startMs = System.currentTimeMillis()
-        val packsDir = File(cacheRoot, "renpy_packs").apply { mkdirs() }
-        val outZip = File(packsDir, "${gameId}.zip")
-        val stampFile = File(packsDir, "${gameId}.stamp")
-        if (forceRebuild) {
-            outZip.delete()
-            stampFile.delete()
-        }
+    ): Result<RenPyPackResult> = lockFor(gameId).withLock {
+        runCatching {
+            val startMs = System.currentTimeMillis()
+            val safeId = gameId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "renpy_game" }
+            val packsDir = File(cacheRoot, "renpy_packs").apply { mkdirs() }
+            val outZip = File(packsDir, "${safeId}.zip")
+            val stampFile = File(packsDir, "${safeId}.stamp")
+            if (forceRebuild) {
+                outZip.delete()
+                stampFile.delete()
+            }
 
-        // 1. Try fast POSIX path (supports Instant Progressive Streaming + Virtual .rpa + main.py + renpy/)
-        val posixGameDir = findPosixGameDir(gameRoot)
-        if (posixGameDir != null) {
-            val renpyBaseDir = findRenPyBaseDir(gameRoot, posixGameDir)
-            onProgress(0.05f, "Scanning Ren'Py engine, scripts & .rpa indexes...")
-            val rpaReader = RpaVirtualReader.mountFromGameDir(posixGameDir)
+            val posixGameDir = findPosixGameDir(gameRoot)
+            if (posixGameDir != null) {
+                val renpyBaseDir = findRenPyBaseDir(gameRoot, posixGameDir)
+                onProgress(0.05f, "Scanning Ren'Py scripts & .rpa indexes...")
+                val rpaReader = RpaVirtualReader.mountFromGameDir(posixGameDir)
 
-            val looseFiles = LinkedHashMap<String, File>()
-            collectPosixDir(posixGameDir, "", looseFiles)
+                val looseFiles = LinkedHashMap<String, File>()
+                collectPosixDir(posixGameDir, "", looseFiles)
 
-            for (modRoot in modDirs.asReversed()) {
-                if (!modRoot.isDirectory) continue
-                val modGameSub = File(modRoot, "game")
-                if (modGameSub.isDirectory) {
-                    collectPosixDir(modGameSub, "", looseFiles)
-                } else {
-                    collectPosixDir(modRoot, "", looseFiles)
+                for (modRoot in modDirs.asReversed()) {
+                    if (!modRoot.isDirectory) continue
+                    val modGameSub = File(modRoot, "game")
+                    if (modGameSub.isDirectory) {
+                        collectPosixDir(modGameSub, "", looseFiles)
+                    } else {
+                        collectPosixDir(modRoot, "", looseFiles)
+                    }
+                }
+
+                if (looseFiles.isNotEmpty() || (rpaReader != null && rpaReader.entryCount > 0)) {
+                    val mainPyFile = findMainPyFile(renpyBaseDir)
+                    val engineRenPyFiles = if (bundleGameRenPyDir) {
+                        collectRenPyEngineDir(renpyBaseDir)
+                    } else {
+                        emptyMap()
+                    }
+
+                    val totalLooseBytes = looseFiles.values.sumOf { it.length() }
+                    val nonRpaLooseBytes = looseFiles.entries
+                        .filterNot { it.key.endsWith(".rpa", true) }
+                        .sumOf { it.value.length() }
+                    val rpaArchiveBytes = rpaReader?.archiveFiles?.sumOf { it.length() } ?: 0L
+                    val totalSourceBytes = maxOf(totalLooseBytes, nonRpaLooseBytes + rpaArchiveBytes)
+
+                    val useProgressive = progressiveStreaming && (
+                        totalSourceBytes > PROGRESSIVE_SIZE_THRESHOLD_BYTES ||
+                            (rpaReader != null && rpaArchiveBytes > 8L * 1024L * 1024L)
+                        )
+
+                    return@runCatching if (useProgressive) {
+                        packProgressivePosix(
+                            safeId = safeId,
+                            gameDir = posixGameDir,
+                            mainPyFile = mainPyFile,
+                            engineRenPyFiles = engineRenPyFiles,
+                            looseFiles = looseFiles,
+                            rpaReader = rpaReader,
+                            totalSourceBytes = totalSourceBytes,
+                            outZip = outZip,
+                            stampFile = stampFile,
+                            packsDir = packsDir,
+                            startMs = startMs,
+                            onProgress = onProgress
+                        )
+                    } else {
+                        packFullSmallPosix(
+                            safeId = safeId,
+                            gameDir = posixGameDir,
+                            mainPyFile = mainPyFile,
+                            engineRenPyFiles = engineRenPyFiles,
+                            looseFiles = looseFiles,
+                            rpaReader = rpaReader,
+                            totalSourceBytes = totalSourceBytes,
+                            outZip = outZip,
+                            stampFile = stampFile,
+                            packsDir = packsDir,
+                            startMs = startMs,
+                            onProgress = onProgress
+                        )
+                    }
                 }
             }
 
-            if (looseFiles.isNotEmpty() || (rpaReader != null && rpaReader.entryCount > 0)) {
-                val mainPyFile = findMainPyFile(renpyBaseDir)
-                val engineRenPyFiles = collectRenPyEngineDir(renpyBaseDir)
-
-                val totalLooseBytes = looseFiles.values.sumOf { it.length() }
-                val nonRpaLooseBytes = looseFiles.entries
-                    .filterNot { it.key.endsWith(".rpa", true) }
-                    .sumOf { it.value.length() }
-                val rpaArchiveBytes = rpaReader?.archiveFiles?.sumOf { it.length() } ?: 0L
-                val totalSourceBytes = maxOf(totalLooseBytes, nonRpaLooseBytes + rpaArchiveBytes)
-
-                val useProgressive = progressiveStreaming && (
-                    totalSourceBytes > PROGRESSIVE_SIZE_THRESHOLD_BYTES ||
-                        (rpaReader != null && rpaArchiveBytes > 8L * 1024L * 1024L)
-                    )
-
-                return@runCatching if (useProgressive) {
-                    packProgressivePosix(
-                        gameId = gameId,
-                        gameDir = posixGameDir,
-                        mainPyFile = mainPyFile,
-                        engineRenPyFiles = engineRenPyFiles,
-                        looseFiles = looseFiles,
-                        rpaReader = rpaReader,
-                        totalSourceBytes = totalSourceBytes,
-                        outZip = outZip,
-                        stampFile = stampFile,
-                        packsDir = packsDir,
-                        startMs = startMs,
-                        onProgress = onProgress
-                    )
-                } else {
-                    packFullSmallPosix(
-                        gameId = gameId,
-                        gameDir = posixGameDir,
-                        mainPyFile = mainPyFile,
-                        engineRenPyFiles = engineRenPyFiles,
-                        looseFiles = looseFiles,
-                        rpaReader = rpaReader,
-                        totalSourceBytes = totalSourceBytes,
-                        outZip = outZip,
-                        stampFile = stampFile,
-                        packsDir = packsDir,
-                        startMs = startMs,
-                        onProgress = onProgress
-                    )
+            if (context != null && !treeUriString.isNullOrBlank()) {
+                onProgress(0.05f, "Reading game files via Android Storage Bridge (SAF)...")
+                val uri = runCatching { Uri.parse(treeUriString) }.getOrNull()
+                val treeRoot = uri?.let { DocumentFile.fromTreeUri(context, it) }
+                val safGameDir = treeRoot?.let { findSafGameDir(it) }
+                if (safGameDir != null) {
+                    val safEntries = mutableListOf<Pair<String, DocumentFile>>()
+                    collectSafDir(safGameDir, "game", safEntries)
+                    val safParent = if (treeRoot.name.equals("game", true)) null else treeRoot
+                    val safRenPyDir = if (bundleGameRenPyDir) {
+                        safParent?.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("renpy", true) }
+                    } else null
+                    if (safRenPyDir != null) {
+                        collectSafDir(safRenPyDir, "renpy", safEntries, skipNativeAndCache = true)
+                    }
+                    val safMainPy = safParent?.listFiles()?.firstOrNull {
+                        it.isFile && (it.name.equals("main.py", true) || it.name.equals("renpy.py", true) || it.name?.endsWith(".py", true) == true)
+                    }
+                    if (safEntries.isNotEmpty()) {
+                        return@runCatching packSafFiles(
+                            context = context,
+                            entries = safEntries,
+                            safMainPy = safMainPy,
+                            hasRenPyDir = safRenPyDir != null,
+                            outZip = outZip,
+                            stampFile = stampFile,
+                            packsDir = packsDir,
+                            safeId = safeId,
+                            startMs = startMs,
+                            onProgress = onProgress
+                        )
+                    }
                 }
             }
-        }
 
-        // 2. Fallback to Android SAF DocumentFile (also bundles main.py & renpy/!)
-        if (context != null && !treeUriString.isNullOrBlank()) {
-            onProgress(0.05f, "Reading game files via Android Storage Bridge (SAF)...")
-            val uri = runCatching { Uri.parse(treeUriString) }.getOrNull()
-            val treeRoot = uri?.let { DocumentFile.fromTreeUri(context, it) }
-            val safGameDir = treeRoot?.let { findSafGameDir(it) }
-            if (safGameDir != null) {
-                val safEntries = mutableListOf<Pair<String, DocumentFile>>()
-                collectSafDir(safGameDir, "game", safEntries)
-                // Also include renpy/ and root launcher .py from treeRoot if available!
-                val safParent = if (treeRoot.name.equals("game", true)) null else treeRoot
-                val safRenPyDir = safParent?.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("renpy", true) }
-                if (safRenPyDir != null) {
-                    collectSafDir(safRenPyDir, "renpy", safEntries, skipNativeAndCache = true)
-                }
-                val safMainPy = safParent?.listFiles()?.firstOrNull {
-                    it.isFile && (it.name.equals("main.py", true) || it.name.equals("renpy.py", true) || it.name?.endsWith(".py", true) == true)
-                }
-                if (safEntries.isNotEmpty()) {
-                    return@runCatching packSafFiles(
-                        context = context,
-                        entries = safEntries,
-                        safMainPy = safMainPy,
-                        hasRenPyDir = safRenPyDir != null,
-                        outZip = outZip,
-                        stampFile = stampFile,
-                        packsDir = packsDir,
-                        gameId = gameId,
-                        startMs = startMs,
-                        onProgress = onProgress
-                    )
-                }
-            }
+            error(
+                "No readable Ren'Py script or asset files found inside '${gameRoot.name}/game/'. " +
+                    "Enable 'All Files Access' in Settings -> Storage or re-select the game folder."
+            )
         }
-
-        error(
-            "No readable Ren'Py script or asset files found inside '${gameRoot.name}/game/'. " +
-                "Enable 'All Files Access' in Settings → Storage or re-select the game folder."
-        )
     }
 
     private fun packProgressivePosix(
-        gameId: String,
+        safeId: String,
         gameDir: File,
         mainPyFile: File?,
         engineRenPyFiles: Map<String, File>,
@@ -270,7 +284,7 @@ object RenPyWebPackBuilder {
         val rpaCount = rpaReader?.entryCount ?: 0
         val fingerprint = "$PACK_FORMAT_VERSION:prog:${looseFiles.size}:${engineRenPyFiles.size}:$rpaCount:$totalSourceBytes:$looseModMax:${mainPyFile?.length() ?: 0L}"
 
-        if (outZip.isFile && outZip.length() > 256L && stampFile.isFile && stampFile.readText() == fingerprint) {
+        if (outZip.isFile && outZip.length() > 256L && stampFile.isFile && runCatching { stampFile.readText() == fingerprint }.getOrDefault(false)) {
             onProgress(1f, "Instant boot from cached progressive pack")
             return RenPyPackResult(
                 zipFile = outZip,
@@ -291,6 +305,8 @@ object RenPyWebPackBuilder {
         val remoteMeta = LinkedHashMap<String, String>()
         val requiredDirs = LinkedHashSet<String>()
         val rpaSession = rpaReader?.openSession()
+        packsDir.mkdirs()
+        val tmpZip = File(packsDir, "${safeId}.${System.nanoTime()}.tmp.zip")
 
         try {
             fun classifyAsset(relPath: String, sizeBytes: Long, source: Any) {
@@ -337,8 +353,7 @@ object RenPyWebPackBuilder {
                 classifyAsset(relPath, file.length(), file)
             }
 
-            onProgress(0.18f, "Bundling main.py + renpy/ + ${inlineFiles.size} core scripts (${remoteMeta.size} streamed)...")
-            val tmpZip = File(packsDir, "${gameId}.tmp.zip")
+            onProgress(0.18f, "Bundling main.py + ${inlineFiles.size} core scripts (${remoteMeta.size} streamed)...")
             val buf = ByteArray(64 * 1024)
             val totalOps = (engineRenPyFiles.size + inlineFiles.size + 2).coerceAtLeast(1)
             var doneOps = 0
@@ -346,22 +361,19 @@ object RenPyWebPackBuilder {
             ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 128 * 1024)).use { zos ->
                 zos.setLevel(1)
 
-                // 1. CRITICAL: Write `main.py` at ZIP root (`//main.py`)
                 writeMainPyEntry(zos, mainPyFile)
                 doneOps++
 
-                // 2. CRITICAL: Write `renpy/` pure-Python runtime + `renpy/common/` at ZIP root
                 for ((rel, file) in engineRenPyFiles) {
                     zos.putNextEntry(ZipEntry("renpy/$rel"))
                     copyFileToZip(file, zos, buf)
                     zos.closeEntry()
                     doneOps++
                     if (doneOps % 40 == 0) {
-                        onProgress(0.18f + 0.25f * (doneOps.toFloat() / totalOps), "Mounting Ren'Py Python runtime (${doneOps})...")
+                        onProgress(0.18f + 0.25f * (doneOps.toFloat() / totalOps), "Mounting Ren'Py Python files ($doneOps)...")
                     }
                 }
 
-                // 3. Ensure MEMFS parent directories exist for streamed remote assets
                 for (dir in requiredDirs) {
                     runCatching {
                         zos.putNextEntry(ZipEntry("game/${dir.trimEnd('/')}/"))
@@ -369,7 +381,6 @@ object RenPyWebPackBuilder {
                     }
                 }
 
-                // 4. Write compact core inline game files (scripts, GUI, fonts, small SFX)
                 for ((relPath, source) in inlineFiles) {
                     zos.putNextEntry(ZipEntry("game/$relPath"))
                     when (source) {
@@ -379,11 +390,10 @@ object RenPyWebPackBuilder {
                     zos.closeEntry()
                     doneOps++
                     if (doneOps % 25 == 0 || doneOps >= totalOps - 2) {
-                        onProgress(0.42f + 0.48f * (doneOps.toFloat() / totalOps), "Mounting core scripts (${doneOps}/${totalOps})...")
+                        onProgress(0.42f + 0.48f * (doneOps.toFloat() / totalOps), "Mounting core scripts ($doneOps/$totalOps)...")
                     }
                 }
 
-                // 5. Write 68-byte placeholders & official game/renpyweb_remote_files.txt
                 val remoteIndexSb = StringBuilder(remoteMeta.size * 48)
                 for ((relPath, meta) in remoteMeta) {
                     remoteIndexSb.append(relPath).append('\n').append(meta).append('\n')
@@ -401,6 +411,9 @@ object RenPyWebPackBuilder {
             }
 
             finalizeZip(tmpZip, outZip, stampFile, fingerprint)
+        } catch (t: Throwable) {
+            runCatching { tmpZip.delete() }
+            throw t
         } finally {
             rpaSession?.close()
         }
@@ -421,7 +434,7 @@ object RenPyWebPackBuilder {
     }
 
     private fun packFullSmallPosix(
-        gameId: String,
+        safeId: String,
         gameDir: File,
         mainPyFile: File?,
         engineRenPyFiles: Map<String, File>,
@@ -435,7 +448,7 @@ object RenPyWebPackBuilder {
         onProgress: (Float, String) -> Unit
     ): RenPyPackResult {
         val fingerprint = "$PACK_FORMAT_VERSION:full:${looseFiles.size}:${engineRenPyFiles.size}:$totalSourceBytes:${looseFiles.values.maxOfOrNull { it.lastModified() } ?: 0L}"
-        if (outZip.isFile && outZip.length() > 256L && stampFile.isFile && stampFile.readText() == fingerprint) {
+        if (outZip.isFile && outZip.length() > 256L && stampFile.isFile && runCatching { stampFile.readText() == fingerprint }.getOrDefault(false)) {
             onProgress(1f, "Loaded cached Ren'Py pack")
             return RenPyPackResult(
                 zipFile = outZip,
@@ -452,30 +465,36 @@ object RenPyWebPackBuilder {
             )
         }
 
-        onProgress(0.10f, "Packing main.py + renpy/ + ${looseFiles.size} game files...")
-        val tmpZip = File(packsDir, "${gameId}.tmp.zip")
+        onProgress(0.10f, "Packing main.py + ${looseFiles.size} game files...")
+        packsDir.mkdirs()
+        val tmpZip = File(packsDir, "${safeId}.${System.nanoTime()}.tmp.zip")
         val entries = looseFiles.entries.toList()
         val buf = ByteArray(64 * 1024)
 
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 128 * 1024)).use { zos ->
-            zos.setLevel(1)
-            writeMainPyEntry(zos, mainPyFile)
-            for ((rel, file) in engineRenPyFiles) {
-                zos.putNextEntry(ZipEntry("renpy/$rel"))
-                copyFileToZip(file, zos, buf)
-                zos.closeEntry()
-            }
-            entries.forEachIndexed { idx, (relPath, file) ->
-                zos.putNextEntry(ZipEntry("game/$relPath"))
-                copyFileToZip(file, zos, buf)
-                zos.closeEntry()
-                if (idx % 20 == 0 || idx == entries.lastIndex) {
-                    val p = 0.20f + 0.78f * ((idx + 1).toFloat() / entries.size)
-                    onProgress(p, "Mounting assets (${idx + 1}/${entries.size})")
+        try {
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 128 * 1024)).use { zos ->
+                zos.setLevel(1)
+                writeMainPyEntry(zos, mainPyFile)
+                for ((rel, file) in engineRenPyFiles) {
+                    zos.putNextEntry(ZipEntry("renpy/$rel"))
+                    copyFileToZip(file, zos, buf)
+                    zos.closeEntry()
+                }
+                entries.forEachIndexed { idx, (relPath, file) ->
+                    zos.putNextEntry(ZipEntry("game/$relPath"))
+                    copyFileToZip(file, zos, buf)
+                    zos.closeEntry()
+                    if (idx % 20 == 0 || idx == entries.lastIndex) {
+                        val p = 0.20f + 0.78f * ((idx + 1).toFloat() / entries.size.coerceAtLeast(1))
+                        onProgress(p, "Mounting assets (${idx + 1}/${entries.size})")
+                    }
                 }
             }
+            finalizeZip(tmpZip, outZip, stampFile, fingerprint)
+        } catch (t: Throwable) {
+            runCatching { tmpZip.delete() }
+            throw t
         }
-        finalizeZip(tmpZip, outZip, stampFile, fingerprint)
         onProgress(1f, "Ren'Py runtime ready")
         return RenPyPackResult(
             zipFile = outZip,
@@ -500,13 +519,13 @@ object RenPyWebPackBuilder {
         outZip: File,
         stampFile: File,
         packsDir: File,
-        gameId: String,
+        safeId: String,
         startMs: Long,
         onProgress: (Float, String) -> Unit
     ): RenPyPackResult {
         val totalBytes = entries.sumOf { it.second.length() }
         val fingerprint = "$PACK_FORMAT_VERSION:saf:${entries.size}:$totalBytes:${entries.maxOfOrNull { it.second.lastModified() } ?: 0L}"
-        if (outZip.isFile && outZip.length() > 256L && stampFile.isFile && stampFile.readText() == fingerprint) {
+        if (outZip.isFile && outZip.length() > 256L && stampFile.isFile && runCatching { stampFile.readText() == fingerprint }.getOrDefault(false)) {
             onProgress(1f, "Loaded cached SAF pack")
             return RenPyPackResult(
                 zipFile = outZip,
@@ -523,35 +542,40 @@ object RenPyWebPackBuilder {
             )
         }
 
-        val tmpZip = File(packsDir, "${gameId}.tmp.zip")
+        packsDir.mkdirs()
+        val tmpZip = File(packsDir, "${safeId}.${System.nanoTime()}.tmp.zip")
         val buf = ByteArray(64 * 1024)
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 128 * 1024)).use { zos ->
-            zos.setLevel(0)
-            // Always guarantee main.py at root!
-            val mainBytes = safMainPy?.let { doc ->
-                runCatching { context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() } }.getOrNull()
-            }?.takeIf { it.isNotEmpty() } ?: OFFICIAL_MAIN_PY.toByteArray(Charsets.UTF_8)
-            zos.putNextEntry(ZipEntry("main.py"))
-            zos.write(mainBytes)
-            zos.closeEntry()
+        try {
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 128 * 1024)).use { zos ->
+                zos.setLevel(0)
+                val mainBytes = safMainPy?.let { doc ->
+                    runCatching { context.contentResolver.openInputStream(doc.uri)?.use { it.readBytes() } }.getOrNull()
+                }?.takeIf { it.isNotEmpty() } ?: OFFICIAL_MAIN_PY.toByteArray(Charsets.UTF_8)
+                zos.putNextEntry(ZipEntry("main.py"))
+                zos.write(mainBytes)
+                zos.closeEntry()
 
-            entries.forEachIndexed { idx, (entryName, doc) ->
-                context.contentResolver.openInputStream(doc.uri)?.use { input ->
-                    zos.putNextEntry(ZipEntry(entryName))
-                    var n = input.read(buf)
-                    while (n > 0) {
-                        zos.write(buf, 0, n)
-                        n = input.read(buf)
+                entries.forEachIndexed { idx, (entryName, doc) ->
+                    context.contentResolver.openInputStream(doc.uri)?.use { input ->
+                        zos.putNextEntry(ZipEntry(entryName))
+                        var n = input.read(buf)
+                        while (n > 0) {
+                            zos.write(buf, 0, n)
+                            n = input.read(buf)
+                        }
+                        zos.closeEntry()
                     }
-                    zos.closeEntry()
-                }
-                if (idx % 12 == 0 || idx == entries.lastIndex) {
-                    val p = 0.08f + 0.90f * ((idx + 1).toFloat() / entries.size)
-                    onProgress(p, "Importing via SAF (${idx + 1}/${entries.size})")
+                    if (idx % 12 == 0 || idx == entries.lastIndex) {
+                        val p = 0.08f + 0.90f * ((idx + 1).toFloat() / entries.size.coerceAtLeast(1))
+                        onProgress(p, "Importing via SAF (${idx + 1}/${entries.size})")
+                    }
                 }
             }
+            finalizeZip(tmpZip, outZip, stampFile, fingerprint)
+        } catch (t: Throwable) {
+            runCatching { tmpZip.delete() }
+            throw t
         }
-        finalizeZip(tmpZip, outZip, stampFile, fingerprint)
         onProgress(1f, "Ren'Py runtime ready")
         return RenPyPackResult(
             zipFile = outZip,
@@ -580,6 +604,7 @@ object RenPyWebPackBuilder {
     }
 
     private fun copyFileToZip(file: File, zos: ZipOutputStream, buf: ByteArray) {
+        if (!file.isFile) return
         FileInputStream(file).use { fis ->
             var n = fis.read(buf)
             while (n > 0) {
@@ -590,7 +615,6 @@ object RenPyWebPackBuilder {
     }
 
     internal fun findRenPyBaseDir(gameRoot: File, posixGameDir: File): File {
-        // Parent of `game/` is usually the true Ren'Py root containing `renpy/` and `<Game>.py`!
         val parentOfGame = posixGameDir.parentFile
         if (parentOfGame != null && File(parentOfGame, "renpy").isDirectory) return parentOfGame
         if (File(gameRoot, "renpy").isDirectory) return gameRoot
@@ -605,7 +629,6 @@ object RenPyWebPackBuilder {
         val children = renpyBaseDir.listFiles { f -> f.isFile && f.extension.equals("py", true) } ?: return null
         children.firstOrNull { it.name.equals("main.py", true) }?.let { return it }
         children.firstOrNull { it.name.equals("renpy.py", true) }?.let { return it }
-        // PC builds rename `renpy.py` to `<GameTitle>.py` (contains `renpy.bootstrap`)
         children.firstOrNull { f ->
             f.length() in 128L..65536L && runCatching { f.readText().contains("renpy.bootstrap") }.getOrDefault(false)
         }?.let { return it }
@@ -632,7 +655,6 @@ object RenPyWebPackBuilder {
             if (lower.contains("__pycache__/") || lower.endsWith(".log")) return@forEach
             val ext = lower.substringAfterLast('.', "")
             if (ext in EXCLUDED_ENGINE_EXTS) return@forEach
-            // Skip Python-version-specific .pyc when .py sources exist so Python 3.11 WASM runs cleanly!
             if (ext == "pyc" && hasPySources) return@forEach
             out[rel] = f
         }
@@ -645,23 +667,25 @@ object RenPyWebPackBuilder {
         return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
-    fun clearPackCache(cacheRoot: File): Int {
+    fun clearPackCache(cacheRoot: File): Int = globalCacheLock.withLock {
         val dir = File(cacheRoot, "renpy_packs")
         if (!dir.isDirectory) return 0
         var removed = 0
         dir.listFiles()?.forEach { f ->
+            if (f.name.endsWith(".tmp.zip")) return@forEach
             if (f.deleteRecursively()) removed++
         }
-        return removed
+        removed
     }
 
-    internal fun findPosixGameDir(gameRoot: File): File? {
-        if (!gameRoot.isDirectory) return null
+    internal fun findPosixGameDir(gameRoot: File, maxDepth: Int = 3): File? {
+        if (!gameRoot.isDirectory || maxDepth < 0) return null
         gameRoot.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("game", true) }?.let { return it }
         if (gameRoot.name.equals("game", true)) return gameRoot
+        if (maxDepth == 0) return null
         val subDirs = gameRoot.listFiles { f -> f.isDirectory && !f.name.startsWith(".") } ?: emptyArray()
         for (sub in subDirs) {
-            sub.listFiles()?.firstOrNull { it.isDirectory && it.name.equals("game", true) }?.let { return it }
+            findPosixGameDir(sub, maxDepth - 1)?.let { return it }
         }
         return null
     }
@@ -684,8 +708,13 @@ object RenPyWebPackBuilder {
     }
 
     private fun finalizeZip(tmpZip: File, outZip: File, stampFile: File, fingerprint: String) {
+        check(tmpZip.isFile && tmpZip.length() > 0L) {
+            "Ren'Py pack staging file missing or empty: ${tmpZip.name}"
+        }
+        outZip.parentFile?.mkdirs()
         if (outZip.exists()) outZip.delete()
         if (!tmpZip.renameTo(outZip)) {
+            check(tmpZip.isFile) { "Temporary pack disappeared before copy: ${tmpZip.name}" }
             tmpZip.copyTo(outZip, overwrite = true)
             tmpZip.delete()
         }

@@ -1,7 +1,6 @@
 package com.winplay.core.runtime
 
 import com.winplay.core.audit.AssetTrafficEntry
-import com.winplay.core.audit.WinPlaySelfHealer
 import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayPerformanceProfile
 import io.ktor.http.ContentType
@@ -30,18 +29,6 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
 
-/**
- * Embedded Ktor 3.0 CIO Local HTTP Game Server for WinPlay (v3.0).
- *
- * Key Architecture Guarantees:
- * 1. Exact `Content-Length` via [LocalFileContent] & `OutgoingContent.WriteChannelContent`
- *    (ZERO chunked-encoding header conflicts -> prevents WebView `TypeError: network error`).
- * 2. Zero-Copy Ren'Py `.rpa` Progressive Streaming: serves `/game/{path...}` directly from
- *    Mods -> Loose `game/` disk -> [RpaVirtualReader] byte-slice straight out of `.rpa`!
- * 3. Deterministic per-game loopback port (`46000..54999`) so IDBFS / localStorage saves persist.
- * 4. Selective WASM disk caching (`Cache-Control: public, max-age=604800` for immutable `.wasm`/`.data`).
- * 5. Live Network Waterfall telemetry callback ([onAssetTraffic]) & Self-Healing extension swap!
- */
 class LocalGameServer(
     private val vfs: ModOverlayVfs,
     private val entryRelativePath: String,
@@ -93,6 +80,7 @@ class LocalGameServer(
             injectNodeNwPolyfill = shouldInjectNode
         )
         val normalizedEntry = entryRelativePath.trimStart('/').lowercase()
+        val allowExtFallback = perfProfile.enableAssetExtensionFallback
 
         val engine = embeddedServer(CIO, port = boundPort, host = "127.0.0.1") {
             routing {
@@ -155,7 +143,6 @@ class LocalGameServer(
                     recordTraffic("/__winplay/runtime/$rel", 200, "RUNTIME", target.length(), t0)
                 }
 
-                // Stream compact Ren'Py game.zip with exact Content-Length via LocalFileContent
                 head("/game.zip") {
                     val zip = renpyGameZip
                     if (zip == null || !zip.isFile) {
@@ -182,8 +169,6 @@ class LocalGameServer(
                     recordTraffic("/game.zip", 200, "PACK", zip.length(), t0)
                 }
 
-                // Progressive On-Demand Streaming Endpoint for Ren'Py Web (`webloader.py` -> `GET /game/<relpath>`)
-                // Priority: 1) Active Mod Layer -> 2) Loose Disk File -> 3) Zero-Copy .rpa Virtual Byte Slice!
                 get("/game/{path...}") {
                     val t0 = System.currentTimeMillis()
                     val relPath = decodeSegments(call.parameters.getAll("path").orEmpty())
@@ -194,33 +179,26 @@ class LocalGameServer(
                     }
                     if (isRenPyWasmMode) {
                         applySecurityHeaders(call, enableCoep = true)
-                        // 1. Check Mod Overlay / Base VFS (`game/<clean>` or `<clean>`)
-                        val modHit = vfs.resolveDetailed("game/$clean", allowExtensionHeal = perfProfile.selfHealEnabled)
-                            ?: vfs.resolveDetailed(clean, allowExtensionHeal = perfProfile.selfHealEnabled)
+                        val modHit = vfs.resolveDetailed("game/$clean", allowExtensionFallback = allowExtFallback)
+                            ?: vfs.resolveDetailed(clean, allowExtensionFallback = allowExtFallback)
                         if (modHit != null && modHit.source == "MOD") {
                             serveStaticFile(call, modHit.file, sourceTag = "MOD")
                             recordTraffic("/game/$clean", 200, "MOD", modHit.file.length(), t0)
                             return@get
                         }
-                        // 2. Check loose file inside renpyGameDir
                         val loose = renpyGameDir?.let { resolveSafeFile(it, clean) }
                         if (loose != null && loose.isFile) {
                             serveStaticFile(call, loose, sourceTag = "DISK")
                             recordTraffic("/game/$clean", 200, "DISK", loose.length(), t0)
                             return@get
                         }
-                        // 3. Zero-Copy Byte Slice directly out of .rpa archive!
                         val rpaEntry = rpaReader?.resolve(clean)
                         if (rpaEntry != null) {
-                            serveRpaEntrySlice(call, rpaEntry)
-                            recordTraffic("/game/$clean", 200, "RPA", rpaEntry.totalLength, t0)
+                            val code = serveRpaEntrySlice(call, rpaEntry)
+                            recordTraffic("/game/$clean", code, "RPA", rpaEntry.totalLength, t0)
                             return@get
                         }
-                        // 4. Fallback to VFS disk / healed extension hit
                         if (modHit != null) {
-                            modHit.healedNote?.let { note ->
-                                WinPlaySelfHealer.recordHeal("Asset Auto-Heal", "Missing /game/$clean", note)
-                            }
                             serveStaticFile(call, modHit.file, sourceTag = modHit.source)
                             recordTraffic("/game/$clean", 200, modHit.source, modHit.file.length(), t0)
                             return@get
@@ -230,8 +208,7 @@ class LocalGameServer(
                         return@get
                     }
 
-                    // Non-Ren'Py game that happens to have a `game/` folder
-                    val vfsHit = vfs.resolveDetailed("game/$clean", allowExtensionHeal = perfProfile.selfHealEnabled)
+                    val vfsHit = vfs.resolveDetailed("game/$clean", allowExtensionFallback = allowExtFallback)
                     if (vfsHit == null) {
                         recordTraffic("/game/$clean", 404, "MISS", 0L, t0)
                         call.respond(HttpStatusCode.NotFound)
@@ -278,14 +255,11 @@ class LocalGameServer(
                         }
                     }
 
-                    val resolved = vfs.resolveDetailed(relPath, allowExtensionHeal = perfProfile.selfHealEnabled)
+                    val resolved = vfs.resolveDetailed(relPath, allowExtensionFallback = allowExtFallback)
                     if (resolved == null || !resolved.file.isFile) {
                         recordTraffic("/$relPath", 404, "MISS", 0L, t0)
                         call.respond(HttpStatusCode.NotFound, "Not found: $relPath")
                         return@get
-                    }
-                    resolved.healedNote?.let { note ->
-                        WinPlaySelfHealer.recordHeal("Asset Auto-Heal", "Missing /$relPath", note)
                     }
 
                     applySecurityHeaders(call)
@@ -347,32 +321,65 @@ class LocalGameServer(
         )
     }
 
-    /**
-     * Zero-Copy Byte-Slice HTTP Stream directly out of a Ren'Py `.rpa` archive!
-     */
     private suspend fun serveRpaEntrySlice(
         call: io.ktor.server.application.ApplicationCall,
         entry: RpaEntry
-    ) {
+    ): Int {
         val (contentType, contentEncoding) = detectMimeAndEncoding(entry.relativePath)
         if (contentEncoding != null) {
             call.response.header(HttpHeaders.ContentEncoding, contentEncoding)
         }
+        call.response.header(HttpHeaders.AcceptRanges, "bytes")
         call.response.header(HttpHeaders.CacheControl, "public, max-age=3600")
+        call.response.header("X-WinPlay-Source", "RPA")
+
+        val total = entry.totalLength
+        val rangeHeader = call.request.headers[HttpHeaders.Range]
+        var sliceStart = 0L
+        var sliceEnd = (total - 1L).coerceAtLeast(0L)
+        var status = HttpStatusCode.OK
+
+        if (rangeHeader != null && rangeHeader.startsWith("bytes=") && contentEncoding == null && total > 0L) {
+            val spec = rangeHeader.removePrefix("bytes=").substringBefore(',').trim()
+            val parts = spec.split('-')
+            val reqStart = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+            val reqEnd = parts.getOrNull(1)?.toLongOrNull()?.coerceAtMost(total - 1L) ?: (total - 1L)
+            if (reqStart < 0L || reqStart >= total || reqEnd < reqStart) {
+                call.response.header(HttpHeaders.ContentRange, "bytes */$total")
+                call.respond(HttpStatusCode.RequestedRangeNotSatisfiable)
+                return 416
+            }
+            sliceStart = reqStart
+            sliceEnd = reqEnd
+            status = HttpStatusCode.PartialContent
+            call.response.header(HttpHeaders.ContentRange, "bytes $sliceStart-$sliceEnd/$total")
+        }
+
+        val sliceLen = if (total == 0L) 0L else (sliceEnd - sliceStart + 1L)
         val content = object : OutgoingContent.WriteChannelContent() {
             override val contentType: ContentType = contentType
-            override val status: HttpStatusCode = HttpStatusCode.OK
-            override val contentLength: Long = entry.totalLength
+            override val status: HttpStatusCode = status
+            override val contentLength: Long = sliceLen
 
             override suspend fun writeTo(channel: ByteWriteChannel) {
-                if (entry.prefix.isNotEmpty()) {
-                    channel.writeFully(entry.prefix, 0, entry.prefix.size)
+                if (sliceLen <= 0L) return
+                val prefixLen = entry.prefix.size.toLong()
+                var pos = sliceStart
+                var remaining = sliceLen
+
+                if (pos < prefixLen && remaining > 0L) {
+                    val pStart = pos.toInt()
+                    val pCount = minOf(prefixLen - pos, remaining).toInt()
+                    channel.writeFully(entry.prefix, pStart, pStart + pCount)
+                    pos += pCount
+                    remaining -= pCount
                 }
-                if (entry.length > 0L) {
+
+                if (remaining > 0L && entry.length > 0L) {
+                    val bodyOffset = (pos - prefixLen).coerceAtLeast(0L)
                     RandomAccessFile(entry.archiveFile, "r").use { raf ->
-                        raf.seek(entry.offset)
+                        raf.seek(entry.offset + bodyOffset)
                         val buf = ByteArray(64 * 1024)
-                        var remaining = entry.length
                         while (remaining > 0L) {
                             val toRead = minOf(buf.size.toLong(), remaining).toInt()
                             val n = raf.read(buf, 0, toRead)
@@ -385,6 +392,7 @@ class LocalGameServer(
             }
         }
         call.respond(content)
+        return status.value
     }
 
     private suspend fun serveStaticFile(
@@ -446,16 +454,16 @@ class LocalGameServer(
         var rawHtml = htmlFile.readText(Charsets.UTF_8)
         if (isRenPyEntry) {
             rawHtml = rawHtml.replace(
-                Regex("""navigator\.serviceWorker\.register\([^)]*\)\s*;?"""),
-                "/* WinPlay loopback: ServiceWorker disabled */"
+                Regex("""navigator\.serviceWorker\.register\([^)]*\)"""),
+                "Promise.resolve({unregister:function(){return Promise.resolve();}})"
             )
         }
         val scriptTag = """<script src="/__winplay/shim.js"></script>"""
         val renpyStyle = if (isRenPyEntry) {
             """
             <style id="winplay-amoled-override">
-              html, body, #canvas { background: #000000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; }
-              #ContextContainer, #ContextButton, #ContextMenu, #presplash, #statusDiv { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; width: 0 !important; height: 0 !important; }
+              html, body, #canvas { background: #05060A !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; }
+              #ContextContainer, #ContextButton, #ContextMenu, #presplash { display: none !important; visibility: hidden !important; opacity: 0 !important; pointer-events: none !important; }
             </style>
             """.trimIndent()
         } else ""
@@ -533,10 +541,10 @@ class LocalGameServer(
           <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
           <script src="/__winplay/shim.js"></script>
           <style>
-            html,body{margin:0;padding:0;width:100%;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;user-select:none}
+            html,body{margin:0;padding:0;width:100%;height:100%;background:#05060A;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;user-select:none}
             canvas{display:block;width:100vw;height:100vh}
-            #hud{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:rgba(12,12,18,0.88);border:1px solid rgba(255,255,255,0.16);border-radius:14px;padding:8px 14px;display:flex;gap:14px;font-size:12px;font-family:monospace;pointer-events:none}
-            .gold{color:#FACC15}.hp{color:#4ADE80}.key{color:#60A5FA}
+            #hud{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:rgba(12,14,22,0.88);border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:8px 14px;display:flex;gap:14px;font-size:12px;font-family:monospace;pointer-events:none}
+            .gold{color:#F59E0B}.hp{color:#10B981}.key{color:#22D3EE}
           </style>
         </head>
         <body>
@@ -544,7 +552,7 @@ class LocalGameServer(
           <div id="hud">
             <span class="hp" id="hHp">HP 100/100</span>
             <span class="gold" id="hGold">GOLD 500</span>
-            <span class="key" id="hKey">KEY: —</span>
+            <span class="key" id="hKey">KEY: -</span>
           </div>
           <script>
             const actor = { _name:'Hero', _hp:100, _mhp:100, _mp:50, _mmp:50, _tp:25, _level:5, _exp:120, isActor:()=>true, isEnemy:()=>false,
@@ -563,7 +571,7 @@ class LocalGameServer(
             const ctx = canvas.getContext('2d');
             let px = 0.5, py = 0.5, vx = 0, vy = 0, lastKey = 'Ready';
             const keys = {};
-            const orbs = Array.from({length: 8}, (_,i)=>({x:0.15+Math.random()*0.7, y:0.2+Math.random()*0.6, r:9}));
+            const orbs = Array.from({length: 8}, ()=>({x:0.15+Math.random()*0.7, y:0.2+Math.random()*0.6, r:9}));
             function resize(){ canvas.width = innerWidth * (devicePixelRatio||1); canvas.height = innerHeight * (devicePixelRatio||1); }
             addEventListener('resize', resize); resize();
             addEventListener('keydown', e => { keys[e.key]=true; lastKey=e.key+' ('+e.keyCode+')'; if(e.key==='z'||e.key==='Enter'||e.key===' ') { window.${d}gameParty._gold += 25; actor._hp = Math.max(10, actor._hp - 5); } });
@@ -576,19 +584,19 @@ class LocalGameServer(
               px = Math.max(0.06, Math.min(0.94, px + vx * spd));
               py = Math.max(0.12, Math.min(0.86, py + vy * spd));
               const w = canvas.width, h = canvas.height;
-              ctx.fillStyle = '#050508'; ctx.fillRect(0,0,w,h);
-              ctx.strokeStyle = 'rgba(255,255,255,0.04)'; ctx.lineWidth = 1;
+              ctx.fillStyle = '#05060A'; ctx.fillRect(0,0,w,h);
+              ctx.strokeStyle = 'rgba(99,102,241,0.08)'; ctx.lineWidth = 1;
               for(let x=0;x<w;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
               for(let y=0;y<h;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();}
-              ctx.fillStyle = '#9CA3AF'; ctx.font = (14*(devicePixelRatio||1))+'px system-ui'; ctx.textAlign='center';
-              ctx.fillText('WINPLAY LIVE ENGINE SANDBOX  •  Test D-Pad, Controller, Cheats & HUD', w/2, 42*(devicePixelRatio||1));
+              ctx.fillStyle = '#94A3B8'; ctx.font = (14*(devicePixelRatio||1))+'px system-ui'; ctx.textAlign='center';
+              ctx.fillText('WINPLAY v4 LIVE SANDBOX  •  Test Controls, Cheats & HUD', w/2, 42*(devicePixelRatio||1));
               for (const o of orbs) {
                 const dx = (px-o.x)*w, dy = (py-o.y)*h;
                 if (Math.hypot(dx,dy) < 28*(devicePixelRatio||1)) { o.x=0.15+Math.random()*0.7; o.y=0.2+Math.random()*0.6; window.${d}gameParty._gold += 100; }
-                ctx.fillStyle = '#FACC15'; ctx.beginPath(); ctx.arc(o.x*w, o.y*h, o.r*(devicePixelRatio||1), 0, Math.PI*2); ctx.fill();
+                ctx.fillStyle = '#F59E0B'; ctx.beginPath(); ctx.arc(o.x*w, o.y*h, o.r*(devicePixelRatio||1), 0, Math.PI*2); ctx.fill();
               }
-              ctx.fillStyle = '#3B82F6'; ctx.beginPath(); ctx.arc(px*w, py*h, 16*(devicePixelRatio||1), 0, Math.PI*2); ctx.fill();
-              ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2*(devicePixelRatio||1); ctx.stroke();
+              ctx.fillStyle = '#6366F1'; ctx.beginPath(); ctx.arc(px*w, py*h, 16*(devicePixelRatio||1), 0, Math.PI*2); ctx.fill();
+              ctx.strokeStyle = '#22D3EE'; ctx.lineWidth = 2.5*(devicePixelRatio||1); ctx.stroke();
               document.getElementById('hHp').textContent = 'HP ' + actor._hp + '/' + actor._mhp + '  LV ' + actor._level;
               document.getElementById('hGold').textContent = 'GOLD ' + window.${d}gameParty._gold;
               document.getElementById('hKey').textContent = 'KEY: ' + lastKey;
@@ -618,16 +626,16 @@ class LocalGameServer(
               <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
               <script src="/__winplay/shim.js"></script>
               <style>
-                html, body { margin:0; padding:0; width:100%; height:100%; background:#000000; color:#F4F4F6; overflow:hidden; font-family:sans-serif; }
+                html, body { margin:0; padding:0; width:100%; height:100%; background:#05060A; color:#F8FAFC; overflow:hidden; font-family:sans-serif; }
                 #stage { width:100vw; height:100vh; display:flex; align-items:center; justify-content:center; }
-                #fallback { display:none; max-width:440px; text-align:center; padding:22px; background:#0A0A0D; border-radius:14px; border:1px solid #22222B; }
+                #fallback { display:none; max-width:440px; text-align:center; padding:22px; background:#10141F; border-radius:16px; border:1px solid #20283D; }
               </style>
             </head>
             <body>
               <div id="stage">
                 <div id="fallback">
                   <h3>Offline Ruffle Flash Pack Recommended</h3>
-                  <p>Install the 10 MB <b>Ruffle Offline Flash WASM Pack</b> from WinPlay's Engines tab to play Flash games 100% offline.</p>
+                  <p>Install the <b>Ruffle Offline Flash WASM Pack</b> from WinPlay's Engines tab to play Flash games 100% offline.</p>
                 </div>
               </div>
               <script src="$ruffleScriptSrc"></script>

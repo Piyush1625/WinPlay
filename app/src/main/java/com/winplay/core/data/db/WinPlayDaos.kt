@@ -35,9 +35,6 @@ interface GameDao {
 
     @Query("UPDATE games SET collectionTag = :tag WHERE id = :id")
     suspend fun updateCollectionTag(id: String, tag: String)
-
-    @Query("UPDATE games SET lastSelfHealSummary = :summary WHERE id = :id")
-    suspend fun updateSelfHealSummary(id: String, summary: String)
 }
 
 @Dao

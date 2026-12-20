@@ -182,7 +182,7 @@ class RpaVirtualReader private constructor(
                 val indexOffset: Long
                 val key: Long
                 when (parts[0]) {
-                    "RPA-3.0" -> {
+                    "RPA-3.0", "RPA-3.2" -> {
                         if (parts.size < 3) return emptyList()
                         indexOffset = parts[1].toLongOrNull(16) ?: return emptyList()
                         key = parts[2].toLongOrNull(16) ?: return emptyList()
@@ -450,6 +450,11 @@ internal class PickleLiteDecoder(private val data: ByteArray) {
                     val n = i64le().toInt()
                     stack.add(readBytes(n))
                 }
+                0x96 -> { // BYTEARRAY8 (Pickle 5)
+                    val n = i64le().toInt()
+                    stack.add(readBytes(n))
+                }
+                0x97, 0x98 -> Unit // NEXT_BUFFER / READONLY_BUFFER (Pickle 5 no-op markers)
                 0x88 -> stack.add(true) // NEWTRUE
                 0x89 -> stack.add(false) // NEWFALSE
                 0x4E -> stack.add(null) // NONE 'N'

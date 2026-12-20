@@ -3,7 +3,7 @@ package com.winplay.core.data.repo
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
-import com.winplay.core.audit.WinPlaySelfHealer
+import com.winplay.core.audit.CoverArtExtractor
 import com.winplay.core.data.db.CrashLogEntity
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.data.db.ModEntryEntity
@@ -179,7 +179,7 @@ class GameLibraryRepository(
         saveDir.mkdirs()
 
         val coversDir = File(context.filesDir, "winplay_covers").apply { mkdirs() }
-        val resolvedCover = sig.coverPath ?: existing?.coverPath ?: WinPlaySelfHealer.autoExtractRealCoverArt(
+        val resolvedCover = sig.coverPath ?: existing?.coverPath ?: CoverArtExtractor.extractRealCoverArt(
             gameRoot = sig.rootDir,
             engineType = sig.engineType,
             coversDir = coversDir,
@@ -212,7 +212,6 @@ class GameLibraryRepository(
             debugMode = existing?.debugMode ?: false,
             collectionTag = defaultCollection,
             sessionCount = existing?.sessionCount ?: 0,
-            lastSelfHealSummary = existing?.lastSelfHealSummary ?: "",
             touchLayoutJson = existing?.touchLayoutJson ?: WinPlayJson.encodeToString(
                 WinPlayTouchLayout.serializer(),
                 if (sig.engineType == EngineType.RENPY_8 || sig.engineType == EngineType.RENPY_7) {
@@ -250,10 +249,6 @@ class GameLibraryRepository(
         gameDao.updateCollectionTag(gameId, tag.ifBlank { "Playing" })
     }
 
-    suspend fun updateSelfHealSummary(gameId: String, summary: String) {
-        gameDao.updateSelfHealSummary(gameId, summary.take(200))
-    }
-
     suspend fun setCoverArtFile(gameId: String, filePath: String) {
         val current = gameDao.getById(gameId) ?: return
         if (File(filePath).isFile) gameDao.update(current.copy(coverPath = filePath))
@@ -265,7 +260,7 @@ class GameLibraryRepository(
         for (g in games) {
             val hasCover = !g.coverPath.isNullOrBlank() && File(g.coverPath).isFile
             if (!hasCover) {
-                val extracted = WinPlaySelfHealer.autoExtractRealCoverArt(
+                val extracted = CoverArtExtractor.extractRealCoverArt(
                     gameRoot = File(g.rootPath),
                     engineType = EngineType.byId(g.engineTypeId),
                     coversDir = coversDir,

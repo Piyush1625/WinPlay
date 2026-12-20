@@ -12,18 +12,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.ImageSearch
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -45,12 +44,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winplay.core.BuildConfig
-import com.winplay.core.audit.SelfHealEvent
 import com.winplay.core.data.prefs.WinPlayAppSettings
 import com.winplay.core.plugin.WindowsContainerApp
 import com.winplay.core.runtime.ConnectedControllerInfo
-import com.winplay.core.scanner.EngineType
-import com.winplay.core.scanner.ExecutionBackend
 import com.winplay.core.ui.components.PlasmaButtonStyle
 import com.winplay.core.ui.components.WinPlayAnimatedProgressBar
 import com.winplay.core.ui.components.WinPlayFilterPill
@@ -64,20 +60,16 @@ import com.winplay.core.ui.components.WinPlayToggle
 import com.winplay.core.ui.theme.WinPlayColors
 import com.winplay.core.ui.theme.formatByteSize
 
-/**
- * Redesigned Pure Black AMOLED Settings & Autonomous AI Self-Healer Hub (WinPlay v3.0).
- * Every single setting row features a bespoke WinPlayIcons badge, clean spacing, and zero overlap.
- */
 @Composable
 fun SettingsScreen(
     settings: WinPlayAppSettings,
     hasAllFilesAccess: Boolean,
     auditRunning: Boolean,
     cacheSizeBytes: Long,
-    selfHealEvents: List<SelfHealEvent>,
     connectedControllers: List<ConnectedControllerInfo>,
     windowsContainers: List<WindowsContainerApp>,
-    onRunSelfHealAndAudit: () -> Unit,
+    onRunSystemAudit: () -> Unit,
+    onRescanCovers: () -> Unit,
     onExportDiagnosticBundle: () -> Unit,
     onClearPackCache: () -> Unit,
     onPickCloudSyncFolder: () -> Unit,
@@ -85,7 +77,6 @@ fun SettingsScreen(
     onDarkThemeChange: (Boolean) -> Unit,
     onDynamicMaterialYouChange: (Boolean) -> Unit,
     onAmbientAnimationsChange: (Boolean) -> Unit,
-    onAutoSelfHealChange: (Boolean) -> Unit,
     onDefaultFpsHudChange: (Boolean) -> Unit,
     onShowExtendedTelemetryChange: (Boolean) -> Unit,
     onDefaultFpsCapChange: (Int) -> Unit,
@@ -121,14 +112,15 @@ fun SettingsScreen(
     ) {
         item {
             WinPlaySectionHeader(
-                eyebrow = "WinPlay v${BuildConfig.VERSION_NAME} • ${selfHealEvents.size} AI heal(s)",
-                title = "Settings"
+                eyebrow = "WinPlay v${BuildConfig.VERSION_NAME} • Obsidian Console",
+                title = "Settings",
+                accent = WinPlayColors.AccentViolet
             )
         }
 
         item {
             WinPlaySegmentedBar(
-                options = listOf("General", "AI & Audit", "System"),
+                options = listOf("General", "Diagnostics", "System"),
                 selectedIndex = sectionTab,
                 onSelect = { sectionTab = it }
             )
@@ -137,36 +129,35 @@ fun SettingsScreen(
         when (sectionTab) {
             0 -> {
                 item {
-                    WinPlayGroupedCard(title = "Storage, Cache & Cloud Sync") {
+                    WinPlayGroupedCard(title = "Storage, Pack Cache & Cloud Sync") {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = if (hasAllFilesAccess) "All Files Access granted — Instant Progressive .rpa streaming active."
-                                else "Grant All Files Access for 1–2s Ren'Py progressive loading.",
+                                text = if (hasAllFilesAccess) "All Files Access granted — direct POSIX .rpa & asset streaming active."
+                                else "Grant All Files Access for reliable Ren'Py & RPG Maker folder access.",
                                 color = if (hasAllFilesAccess) WinPlayColors.StatusGreen else WinPlayColors.StatusGold,
                                 fontSize = 12.sp
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 WinPlayPlasmaButton(
-                                    text = if (hasAllFilesAccess) "Storage Perm" else "Grant Storage",
+                                    text = if (hasAllFilesAccess) "Storage OK" else "Grant Storage",
                                     onClick = onRequestAllFilesAccess,
-                                    icon = Icons.Rounded.Security,
-                                    style = if (hasAllFilesAccess) PlasmaButtonStyle.GHOST else PlasmaButtonStyle.GOLD,
+                                    style = if (hasAllFilesAccess) PlasmaButtonStyle.GHOST else PlasmaButtonStyle.EMERALD,
                                     compact = true,
                                     modifier = Modifier.weight(1f)
                                 )
                                 WinPlayPlasmaButton(
-                                    text = "Prune ${formatByteSize(cacheSizeBytes)}",
-                                    onClick = onClearPackCache,
-                                    icon = WinPlayIcons.CacheSweep,
+                                    text = "Cloud Folder",
+                                    onClick = onPickCloudSyncFolder,
+                                    icon = WinPlayIcons.CloudSync,
                                     style = PlasmaButtonStyle.GHOST,
                                     compact = true,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
                             WinPlayPlasmaButton(
-                                text = if (settings.cloudSyncFolderUri.isNotBlank()) "Change Cloud / Syncthing Folder" else "Link Cloud / Syncthing Sync Folder",
-                                onClick = onPickCloudSyncFolder,
-                                icon = WinPlayIcons.CloudSync,
+                                text = "Clear Ren'Py Pack Cache (${formatByteSize(cacheSizeBytes)})",
+                                onClick = onClearPackCache,
+                                icon = WinPlayIcons.CacheSweep,
                                 style = PlasmaButtonStyle.GHOST,
                                 compact = true,
                                 modifier = Modifier.fillMaxWidth()
@@ -176,32 +167,18 @@ fun SettingsScreen(
                 }
 
                 item {
-                    WinPlayGroupedCard(title = "Appearance, Performance & Intelligence") {
-                        SculptedSettingRow(WinPlayIcons.AiShield, "WinPlay Autonomous AI Self-Healer", "Auto-fix OOM, 404s, 120Hz speed & missing covers", WinPlayColors.StatusGreen, settings.autoSelfHeal, onAutoSelfHealChange)
+                    WinPlayGroupedCard(title = "Display, FPS & Battery") {
+                        SculptedSettingRow(WinPlayIcons.TelemetryPulse, "Show FPS HUD", "Display live frame rate pill in-game", WinPlayColors.AccentCyan, settings.defaultShowFpsHud, onDefaultFpsHudChange)
                         WinPlayGroupDivider()
-                        SculptedSettingRow(WinPlayIcons.ConsoleHome, "Pure Black AMOLED Theme", "Pixel-off OLED canvas across all screens", Color.White, settings.darkTheme, onDarkThemeChange)
+                        SculptedSettingRow(WinPlayIcons.MemoryRadar, "Extended Telemetry", "Show RAM MB & battery temperature", WinPlayColors.AccentIndigo, settings.showExtendedTelemetry, onShowExtendedTelemetryChange)
                         WinPlayGroupDivider()
-                        SculptedSettingRow(WinPlayIcons.SystemDial, "Dynamic Material You Accents", "Blend system wallpaper highlights", WinPlayColors.AccentBlue, settings.dynamicMaterialYou, onDynamicMaterialYouChange)
-                        WinPlayGroupDivider()
-                        SculptedSettingRow(WinPlayIcons.TurboGauge, "Fluid UI Motion Transitions", "Spring animations on dock, cards & switches", WinPlayColors.AccentViolet, settings.ambientAnimations, onAmbientAnimationsChange)
-                        WinPlayGroupDivider()
-                        SculptedSettingRow(WinPlayIcons.TelemetryPulse, "Dedicated Top-Center FPS Pill", "Zero-overlap top-center frame readout", WinPlayColors.StatusGreen, settings.defaultShowFpsHud, onDefaultFpsHudChange)
-                        WinPlayGroupDivider()
-                        SculptedSettingRow(WinPlayIcons.MemoryRadar, "Extended RAM & Thermal Telemetry", "Add live RAM MB & °C to top-center pill", WinPlayColors.AccentBlue, settings.showExtendedTelemetry, onShowExtendedTelemetryChange)
-                        WinPlayGroupDivider()
-                        SculptedSettingRow(WinPlayIcons.BatteryLeaf, "Global Battery Saver Mode", "30 FPS cap + AMOLED night dim layer", WinPlayColors.StatusGold, settings.batterySaverGlobal, onBatterySaverGlobalChange)
-                        WinPlayGroupDivider()
-                        SculptedSettingRow(WinPlayIcons.ConsoleHome, "Gamepad UI Navigation", "Navigate tabs with L1 / R1 on controller", Color.White, settings.gamepadUiNavigation, onGamepadUiNavChange)
-                        WinPlayGroupDivider()
-                        SculptedSettingRow(WinPlayIcons.SaveVault, "Auto-Backup Saves Before Launch", "Snapshot Save Vault ZIP before playing", WinPlayColors.StatusGreen, settings.autoBackupSavesOnLaunch, onAutoBackupChange)
-                        WinPlayGroupDivider()
-                        SculptedSettingRow(WinPlayIcons.EngineHub, "Prefer External Flash APK", "Use third-party Flash app if installed", WinPlayColors.TextSecondary, settings.preferExternalFlashPlugin, onPreferExternalFlashChange)
+                        SculptedSettingRow(WinPlayIcons.BatteryLeaf, "Global Battery Saver", "Cap 30 FPS & dim AMOLED overlay", WinPlayColors.StatusGreen, settings.batterySaverGlobal, onBatterySaverGlobalChange)
                         WinPlayGroupDivider()
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Default Frame Pacing Cap (Fixes 120Hz Double-Speed)", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(30 to "30 FPS", 60 to "60 FPS", 0 to "Unlocked").forEach { (cap, lbl) ->
-                                    WinPlayFilterPill(lbl, settings.defaultFpsCap == cap, { onDefaultFpsCapChange(cap) })
+                            Text("DEFAULT FPS CAP", color = WinPlayColors.TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(30 to "30", 60 to "60", 120 to "120", 0 to "Max").forEach { (cap, label) ->
+                                    WinPlayFilterPill(label, settings.defaultFpsCap == cap, { onDefaultFpsCapChange(cap) }, WinPlayColors.AccentCyan)
                                 }
                             }
                         }
@@ -209,75 +186,56 @@ fun SettingsScreen(
                 }
 
                 item {
-                    WinPlayGroupedCard(title = "Plugin Hub Source") {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedTextField(
-                                value = hubUrlDraft,
-                                onValueChange = { hubUrlDraft = it },
-                                label = { Text("Catalog JSON URL", fontSize = 11.sp) },
-                                singleLine = true,
-                                shape = RoundedCornerShape(10.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = WinPlayColors.HairlineStrong,
-                                    unfocusedBorderColor = WinPlayColors.HairlineBorder,
-                                    focusedContainerColor = WinPlayColors.AmoledBlack,
-                                    unfocusedContainerColor = WinPlayColors.AmoledBlack
-                                ),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                WinPlayPlasmaButton("Sync Catalog", { onSaveHubUrl(hubUrlDraft) }, Modifier.weight(1f), Icons.Rounded.Refresh, PlasmaButtonStyle.PRIMARY, compact = true)
-                                WinPlayPlasmaButton("Reset", {
-                                    hubUrlDraft = WinPlayAppSettings.DEFAULT_HUB_URL
-                                    onSaveHubUrl(WinPlayAppSettings.DEFAULT_HUB_URL)
-                                }, style = PlasmaButtonStyle.GHOST, compact = true)
-                            }
-                        }
+                    WinPlayGroupedCard(title = "Interface & Saves") {
+                        SculptedSettingRow(WinPlayIcons.SystemDial, "Obsidian Dark Theme", "Deep obsidian glass console UI", WinPlayColors.AccentViolet, settings.darkTheme, onDarkThemeChange)
+                        WinPlayGroupDivider()
+                        SculptedSettingRow(WinPlayIcons.SystemDial, "Dynamic Material You", "Use Android wallpaper color palette", WinPlayColors.AccentIndigo, settings.dynamicMaterialYou, onDynamicMaterialYouChange)
+                        WinPlayGroupDivider()
+                        SculptedSettingRow(WinPlayIcons.ConsoleHome, "Smooth UI Transitions", "Spring animations across tabs & cards", WinPlayColors.AccentCyan, settings.ambientAnimations, onAmbientAnimationsChange)
+                        WinPlayGroupDivider()
+                        SculptedSettingRow(WinPlayIcons.ConsoleHome, "Gamepad L1 / R1 Tab Nav", "Switch tabs using Bluetooth controller", WinPlayColors.StatusGreen, settings.gamepadUiNavigation, onGamepadUiNavChange)
+                        WinPlayGroupDivider()
+                        SculptedSettingRow(WinPlayIcons.SaveVault, "Auto-Backup Before Launch", "Snapshot save ZIP before starting game", WinPlayColors.StatusGold, settings.autoBackupSavesOnLaunch, onAutoBackupChange)
+                        WinPlayGroupDivider()
+                        SculptedSettingRow(WinPlayIcons.EngineHub, "Prefer External Flash APK", "Route .swf to external plugin if installed", WinPlayColors.StatusGold, settings.preferExternalFlashPlugin, onPreferExternalFlashChange)
                     }
                 }
             }
 
             1 -> {
                 item {
-                    WinPlayGroupedCard(title = "Autonomous AI Self-Healer & Auditor") {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    WinPlayGroupedCard(title = "System Audit & Library Maintenance") {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                "WinPlay AI automatically detects & repairs medium/minor issues — OOM crashes, missing .ogg/.m4a extensions, 120Hz double-speed, missing covers, dead mods, and broken save ZIPs.",
+                                text = "Run deterministic checks on storage permissions, installed WASM packs, game folders, save ZIP headers, and WebView Chromium version.",
                                 color = WinPlayColors.TextSecondary,
                                 fontSize = 12.sp
                             )
+                            WinPlayPlasmaButton(
+                                text = if (auditRunning) "Running System Audit..." else "Run Full System Audit",
+                                onClick = onRunSystemAudit,
+                                icon = Icons.Rounded.BugReport,
+                                style = PlasmaButtonStyle.PRIMARY,
+                                enabled = !auditRunning,
+                                modifier = Modifier.fillMaxWidth()
+                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                                 WinPlayPlasmaButton(
-                                    text = if (auditRunning) "Healing..." else "Run AI Heal & Audit",
-                                    onClick = onRunSelfHealAndAudit,
-                                    icon = WinPlayIcons.AiShield,
-                                    style = PlasmaButtonStyle.EMERALD,
-                                    enabled = !auditRunning,
+                                    text = "Scan Covers",
+                                    onClick = onRescanCovers,
+                                    icon = Icons.Rounded.ImageSearch,
+                                    style = PlasmaButtonStyle.GHOST,
                                     compact = true,
                                     modifier = Modifier.weight(1f)
                                 )
                                 WinPlayPlasmaButton(
-                                    text = "Export ZIP",
+                                    text = "Export Logs ZIP",
                                     onClick = onExportDiagnosticBundle,
                                     icon = WinPlayIcons.ExportBundle,
                                     style = PlasmaButtonStyle.GHOST,
-                                    compact = true
+                                    compact = true,
+                                    modifier = Modifier.weight(1f)
                                 )
-                            }
-                        }
-                    }
-                }
-
-                if (selfHealEvents.isNotEmpty()) {
-                    item {
-                        WinPlayGroupedCard(title = "Recent AI Auto-Fix Log (${selfHealEvents.size})") {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                selfHealEvents.asReversed().take(12).forEach { ev ->
-                                    Column {
-                                        Text("${ev.category} • ${ev.issueDetected}", color = WinPlayColors.StatusGold, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                        Text("→ ${ev.fixApplied}", color = WinPlayColors.StatusGreen, fontSize = 11.sp)
-                                    }
-                                }
                             }
                         }
                     }
@@ -286,58 +244,64 @@ fun SettingsScreen(
 
             2 -> {
                 item {
-                    WinPlayGroupedCard(title = "Hardware Telemetry") {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE}", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "ABI: ${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"} • ${Runtime.getRuntime().availableProcessors()} Cores • Free: ${formatByteSize(freeStorageBytes)}",
-                                color = WinPlayColors.TextSecondary,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp
-                            )
+                    WinPlayGroupedCard(title = "Device Telemetry") {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                Text("Memory Usage", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
-                                Text("${formatByteSize(memInfo.totalMem - memInfo.availMem)} / ${formatByteSize(memInfo.totalMem)}", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                                Text("Device", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
+                                Text("${Build.MANUFACTURER} ${Build.MODEL}", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                             }
-                            WinPlayAnimatedProgressBar(progress = ramUsedFraction, accent = WinPlayColors.AccentWhite)
+                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text("Android / ABIs", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
+                                Text("Android ${Build.VERSION.RELEASE} • ${Build.SUPPORTED_ABIS.firstOrNull() ?: "ARM64"}", color = WinPlayColors.AccentCyan, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text("Memory Used", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
+                                Text("${formatByteSize(memInfo.totalMem - memInfo.availMem)} / ${formatByteSize(memInfo.totalMem)}", color = Color.White, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            WinPlayAnimatedProgressBar(progress = ramUsedFraction, accent = WinPlayColors.AccentCyan, modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text("Internal Free Space", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
+                                Text(formatByteSize(freeStorageBytes), color = WinPlayColors.StatusGreen, fontSize = 11.5.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text("Connected Gamepads", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
+                                Text("${connectedControllers.size}", color = Color.White, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+                            }
+                            Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                Text("Windows Containers", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
+                                Text(
+                                    text = if (windowsContainers.isEmpty()) "None detected" else windowsContainers.joinToString { it.displayName },
+                                    color = WinPlayColors.TextPrimary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
                         }
                     }
                 }
 
                 item {
-                    WinPlayGroupedCard(title = "Controllers & Windows Containers") {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                if (connectedControllers.isEmpty()) "No Bluetooth / USB gamepads connected"
-                                else "Connected: ${connectedControllers.joinToString { it.name }}",
-                                color = if (connectedControllers.isEmpty()) WinPlayColors.TextSecondary else WinPlayColors.StatusGreen,
-                                fontSize = 12.sp
+                    WinPlayGroupedCard(title = "Plugin Hub Manifest URL") {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedTextField(
+                                value = hubUrlDraft,
+                                onValueChange = { hubUrlDraft = it },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = WinPlayColors.TextSecondary,
+                                    focusedBorderColor = WinPlayColors.AccentCyan,
+                                    unfocusedBorderColor = WinPlayColors.GlassBorderStrong
+                                )
                             )
-                            Text(
-                                if (windowsContainers.isEmpty()) "Windows Containers: None detected (Winlator / GameHub / Mobox)"
-                                else "Ready Containers: ${windowsContainers.joinToString { it.displayName }}",
-                                color = WinPlayColors.TextSecondary,
-                                fontSize = 12.sp
+                            WinPlayPlasmaButton(
+                                text = "Save & Sync Manifest",
+                                onClick = { onSaveHubUrl(hubUrlDraft) },
+                                icon = Icons.Rounded.Save,
+                                style = PlasmaButtonStyle.PRIMARY,
+                                compact = true,
+                                modifier = Modifier.fillMaxWidth()
                             )
-                        }
-                    }
-                }
-
-                item {
-                    WinPlayGroupedCard(title = "Supported Engine Matrix") {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            EngineType.entries.forEach { e ->
-                                val tag = when {
-                                    e == EngineType.RENPY_8 || e == EngineType.RENPY_7 -> "Instant Stream / APK"
-                                    e.backend == ExecutionBackend.BUILTIN_WEBVIEW -> "Built-In Core"
-                                    e.backend == ExecutionBackend.EXTERNAL_PLUGIN -> "Hub APK"
-                                    else -> "Container Handoff"
-                                }
-                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                                    Text(e.displayName, color = Color.White, fontSize = 12.sp)
-                                    Text(tag, color = WinPlayColors.TextSecondary, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                }
-                            }
                         }
                     }
                 }
@@ -349,34 +313,31 @@ fun SettingsScreen(
 @Composable
 private fun SculptedSettingRow(
     icon: ImageVector,
-    label: String,
+    title: String,
     subtitle: String,
     accent: Color,
     checked: Boolean,
-    onChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(accent.copy(alpha = 0.12f))
-                    .border(1.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(9.dp))
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-            }
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Text(label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                Text(subtitle, color = WinPlayColors.TextMuted, fontSize = 10.sp)
-            }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(accent.copy(alpha = 0.16f))
+                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(17.dp))
         }
-        WinPlayToggle(checked = checked, onCheckedChange = onChange, activeColor = accent)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, color = WinPlayColors.TextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+        }
+        WinPlayToggle(checked = checked, onCheckedChange = onCheckedChange, activeColor = accent)
     }
 }

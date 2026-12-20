@@ -37,14 +37,19 @@ object FolderFirstScanner {
      * Scans [directory] (descending 1 level automatically if it is a single-folder wrapper
      * produced by extracting an archive) and returns the highest-confidence [DetectedGameSignature].
      */
-    fun scanDirectory(directory: File): DetectedGameSignature? {
+    fun scanDirectory(directory: File, maxUnwrapDepth: Int = 3): DetectedGameSignature? {
         if (!directory.exists() || !directory.isDirectory) return null
-        detectAtRoot(directory)?.let { return it }
-
-        // Automatically unwrap single nested folder (e.g. GameZip/GameFolder/www/index.html)
-        val subDirs = directory.listFiles { f -> f.isDirectory && !f.name.startsWith(".") } ?: emptyArray()
-        if (subDirs.size == 1) {
-            detectAtRoot(subDirs[0])?.let { return it }
+        var current = directory
+        var depth = 0
+        while (depth <= maxUnwrapDepth) {
+            detectAtRoot(current)?.let { return it }
+            val subDirs = current.listFiles { f -> f.isDirectory && !f.name.startsWith(".") } ?: emptyArray()
+            if (subDirs.size == 1) {
+                current = subDirs[0]
+                depth++
+            } else {
+                break
+            }
         }
         return null
     }
@@ -126,7 +131,7 @@ object FolderFirstScanner {
 
         if (systemJson == null && !hasMzCore && !hasMvCore) return null
 
-        val isMz = hasMzCore || (!hasMvCore && !wwwDir.isDirectory && File(contentRoot, "js/rmmz_managers.js").exists())
+        val isMz = hasMzCore || (!hasMvCore && !wwwDir.isDirectory && jsDir != null && findFileIgnoreCase(jsDir, "rmmz_managers.js") != null)
         val engine = if (isMz) EngineType.RPG_MAKER_MZ else EngineType.RPG_MAKER_MV
         val title = extractRpgMakerJsonTitle(systemJson) ?: root.name
         val relPrefix = if (contentRoot == wwwDir) "www/" else ""

@@ -63,7 +63,7 @@ import com.winplay.core.ui.theme.formatSpeed
 import com.winplay.sdk.WinPlayPluginCatalogEntry
 
 /**
- * Pure Black AMOLED Engines, Plugins & RPG Maker RTP Vault Hub (WinPlay v3.0).
+ * Obsidian Glass Console Engines, Plugins & RPG Maker RTP Vault Hub (WinPlay v4.0).
  */
 @Composable
 fun PluginHubScreen(

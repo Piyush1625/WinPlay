@@ -56,7 +56,6 @@ class NodeJsPolyfillBridge(
     private val onBootProgress: (Float, String) -> Unit = { _, _ -> },
     private val onEngineReady: () -> Unit = {},
     private val onBootError: (String) -> Unit = {},
-    private val onSelfHealFromJs: (String, String, String) -> Unit = { _, _, _ -> },
     private val onMemoryScanResults: (List<MemoryScanHit>) -> Unit = {}
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -253,11 +252,6 @@ class NodeJsPolyfillBridge(
     }
 
     @JavascriptInterface
-    fun reportSelfHeal(category: String, issue: String, fix: String) {
-        onSelfHealFromJs(category.take(60), issue.take(180), fix.take(180))
-    }
-
-    @JavascriptInterface
     fun reportBootProgress(fraction: Float, stage: String) {
         onBootProgress(fraction.coerceIn(0f, 1f), stage.take(120))
     }
@@ -392,8 +386,8 @@ class NodeJsPolyfillBridge(
                       const el = ev.target;
                       if (el && el.tagName === 'VIDEO') {
                         try {
-                          if (nativeFs && nativeFs.reportSelfHeal) {
-                            nativeFs.reportSelfHeal('Video Codec', 'Unsupported PC video format: ' + (el.currentSrc || el.src || 'video'), 'Auto-skipped video cleanly to prevent black screen');
+                          if (nativeFs && nativeFs.reportConsoleMessage) {
+                            nativeFs.reportConsoleMessage('WARN', 'Skipped unsupported video format: ' + (el.currentSrc || el.src || 'video'));
                           }
                           el.dispatchEvent(new Event('ended'));
                         } catch (_) {}
@@ -415,8 +409,8 @@ class NodeJsPolyfillBridge(
                         } catch (err) {
                           lastErr = err;
                           if (attempt < maxAttempts) {
-                            if (nativeFs && nativeFs.reportSelfHeal) {
-                              nativeFs.reportSelfHeal('Fetch Auto-Retry', 'Transient local fetch error on ' + urlStr + ' (attempt ' + attempt + ')', 'Retrying local stream cleanly...');
+                            if (nativeFs && nativeFs.reportConsoleMessage) {
+                              nativeFs.reportConsoleMessage('WARN', 'Retrying local fetch (' + attempt + '): ' + urlStr);
                             }
                             await new Promise(r => setTimeout(r, 300 * attempt));
                           }
@@ -589,6 +583,40 @@ class NodeJsPolyfillBridge(
 
                     document.addEventListener('DOMContentLoaded', tryHookRenPy);
                   })();
+
+
+                  // 2d. HTML5 / Twine / WebGL localStorage <-> Persistent Disk Save Mirror
+                  (function restoreMirroredWebSaves() {
+                    try {
+                      if (!nativeFs || !nativeFs.readFileUtf8Sync || !window.localStorage) return;
+                      if (window.localStorage.length === 0) {
+                        const raw = nativeFs.readFileUtf8Sync('/winplay/save/web_localstorage.json');
+                        if (raw) {
+                          const parsed = JSON.parse(raw);
+                          if (parsed && typeof parsed === 'object') {
+                            for (const k of Object.keys(parsed)) {
+                              if (typeof parsed[k] === 'string') window.localStorage.setItem(k, parsed[k]);
+                            }
+                          }
+                        }
+                      }
+                    } catch (_) {}
+                  })();
+                  window.__winplayMirrorWebSaves = function() {
+                    try {
+                      if (!nativeFs || !nativeFs.writeFileUtf8Sync || !window.localStorage) return 0;
+                      const dump = {};
+                      let n = 0;
+                      for (let i = 0; i < window.localStorage.length; i++) {
+                        const k = window.localStorage.key(i);
+                        if (k) { dump[k] = window.localStorage.getItem(k); n++; }
+                      }
+                      if (n > 0) {
+                        nativeFs.writeFileUtf8Sync('/winplay/save/web_localstorage.json', JSON.stringify(dump));
+                      }
+                      return n;
+                    } catch (_) { return 0; }
+                  };
 
                   // 2c. Ren'Py IDBFS -> Real Disk Save Mirror (for WinPlay Save Vault & Cloud Sync!)
                   window.__winplayMirrorRenPySaves = function() {

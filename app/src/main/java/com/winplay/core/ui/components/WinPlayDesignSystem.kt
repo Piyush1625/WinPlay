@@ -64,54 +64,78 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winplay.core.ui.theme.WinPlayColors
 
-/**
- * Pure Black `#000000` AMOLED Canvas — crisp pixel-off OLED surface.
- */
 @Composable
 fun WinPlayAtmosphericCanvas(
     animate: Boolean = false,
     darkTheme: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(if (darkTheme) WinPlayColors.AmoledBlack else MaterialTheme.colorScheme.background)
-    )
+    if (!darkTheme) {
+        Box(modifier = modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        return
+    }
+    Box(modifier = modifier.fillMaxSize().background(WinPlayColors.ObsidianVoid)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(WinPlayColors.AccentIndigo.copy(alpha = 0.16f), Color.Transparent),
+                    center = Offset(size.width * 0.12f, size.height * 0.06f),
+                    radius = size.width * 0.85f
+                ),
+                center = Offset(size.width * 0.12f, size.height * 0.06f),
+                radius = size.width * 0.85f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(WinPlayColors.AccentCyan.copy(alpha = 0.10f), Color.Transparent),
+                    center = Offset(size.width * 0.92f, size.height * 0.28f),
+                    radius = size.width * 0.72f
+                ),
+                center = Offset(size.width * 0.92f, size.height * 0.28f),
+                radius = size.width * 0.72f
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(WinPlayColors.AccentViolet.copy(alpha = 0.08f), Color.Transparent),
+                    center = Offset(size.width * 0.50f, size.height * 0.95f),
+                    radius = size.width * 0.80f
+                ),
+                center = Offset(size.width * 0.50f, size.height * 0.95f),
+                radius = size.width * 0.80f
+            )
+        }
+    }
 }
 
-/**
- * Sculpted Pure Black AMOLED Surface Card with tactile spring press & subtle edge hairline.
- */
 @Composable
 fun WinPlayGlassCard(
     modifier: Modifier = Modifier,
     accentColor: Color = WinPlayColors.HairlineBorder,
-    cornerRadius: Dp = 16.dp,
+    cornerRadius: Dp = 18.dp,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && onClick != null) 0.985f else 1f,
+        targetValue = if (isPressed && onClick != null) 0.98f else 1f,
         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
         label = "card_scale"
     )
 
     val shape = RoundedCornerShape(cornerRadius)
-    val borderColor = if (accentColor == WinPlayColors.HairlineBorder) {
-        WinPlayColors.HairlineBorder
+    val borderBrush = if (accentColor == WinPlayColors.HairlineBorder) {
+        WinPlayColors.SpecularBorderBrush
     } else {
-        accentColor.copy(alpha = 0.36f)
+        Brush.verticalGradient(listOf(accentColor.copy(alpha = 0.65f), accentColor.copy(alpha = 0.18f)))
     }
 
     Box(
         modifier = modifier
             .scale(scale)
             .clip(shape)
-            .background(WinPlayColors.SurfaceLow)
-            .border(1.dp, borderColor, shape)
+            .background(WinPlayColors.CardSurfaceGradient)
+            .border(1.dp, borderBrush, shape)
             .then(
                 if (onClick != null) {
                     Modifier.clickable(
@@ -125,9 +149,6 @@ fun WinPlayGlassCard(
     )
 }
 
-/**
- * Structured Grouped Section Container with crisp header & internal 1dp hairline dividers.
- */
 @Composable
 fun WinPlayGroupedCard(
     title: String? = null,
@@ -138,19 +159,19 @@ fun WinPlayGroupedCard(
         if (!title.isNullOrBlank()) {
             Text(
                 text = title.uppercase(),
-                color = WinPlayColors.TextMuted,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 1.sp,
+                color = WinPlayColors.AccentCyan.copy(alpha = 0.85f),
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.1.sp,
                 modifier = Modifier.padding(start = 6.dp, bottom = 7.dp)
             )
         }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
-                .background(WinPlayColors.SurfaceLow)
-                .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(16.dp)),
+                .clip(RoundedCornerShape(18.dp))
+                .background(WinPlayColors.CardSurfaceGradient)
+                .border(1.dp, WinPlayColors.SpecularBorderBrush, RoundedCornerShape(18.dp)),
             content = content
         )
     }
@@ -159,16 +180,12 @@ fun WinPlayGroupedCard(
 @Composable
 fun WinPlayGroupDivider() {
     HorizontalDivider(
-        color = WinPlayColors.HairlineBorder,
-        thickness = 1.dp,
+        color = WinPlayColors.GlassBorderSubtle,
+        thickness = 0.8.dp,
         modifier = Modifier.padding(horizontal = 14.dp)
     )
 }
 
-/**
- * Unified Modern Pill Search Capsule — sleek, rounded, fluid AMOLED search bar
- * shared consistently across Library, Engines, and Save Vault.
- */
 @Composable
 fun WinPlaySearchCapsule(
     query: String,
@@ -177,26 +194,20 @@ fun WinPlaySearchCapsule(
     modifier: Modifier = Modifier,
     trailingContent: @Composable (() -> Unit)? = null
 ) {
-    val active = query.isNotBlank()
-    val borderColor by animateColorAsState(
-        targetValue = if (active) WinPlayColors.HairlineStrong else WinPlayColors.HairlineBorder,
-        animationSpec = tween(180),
-        label = "search_border"
-    )
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(WinPlayColors.SurfaceLow)
-            .border(1.dp, borderColor, RoundedCornerShape(22.dp))
-            .padding(start = 14.dp, end = 8.dp)
+            .height(46.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(WinPlayColors.ObsidianCard)
+            .border(1.dp, WinPlayColors.SpecularBorderBrush, RoundedCornerShape(15.dp))
+            .padding(horizontal = 13.dp)
     ) {
         Icon(
             imageVector = WinPlayIcons.SearchGlass,
             contentDescription = "Search",
-            tint = if (active) Color.White else WinPlayColors.TextSecondary,
+            tint = WinPlayColors.AccentCyan,
             modifier = Modifier.size(17.dp)
         )
         Spacer(Modifier.width(10.dp))
@@ -205,7 +216,7 @@ fun WinPlaySearchCapsule(
                 Text(
                     text = placeholder,
                     color = WinPlayColors.TextMuted,
-                    fontSize = 12.5.sp,
+                    fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -215,28 +226,28 @@ fun WinPlaySearchCapsule(
                 onValueChange = onQueryChange,
                 singleLine = true,
                 textStyle = TextStyle(
-                    color = Color.White,
-                    fontSize = 12.5.sp,
+                    color = WinPlayColors.TextPrimary,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
                 ),
-                cursorBrush = SolidColor(Color.White),
+                cursorBrush = SolidColor(WinPlayColors.AccentCyan),
                 modifier = Modifier.fillMaxWidth()
             )
         }
-        if (active) {
+        if (query.isNotEmpty()) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(28.dp)
+                    .size(24.dp)
                     .clip(CircleShape)
-                    .background(WinPlayColors.SurfaceMid)
+                    .background(WinPlayColors.ObsidianElevated)
                     .clickable { onQueryChange("") }
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = WinPlayColors.TextSecondary, modifier = Modifier.size(14.dp))
+                Icon(Icons.Rounded.Close, contentDescription = "Clear", tint = Color.White, modifier = Modifier.size(13.dp))
             }
-            Spacer(Modifier.width(4.dp))
         }
         if (trailingContent != null) {
+            Spacer(Modifier.width(6.dp))
             trailingContent()
         }
     }
@@ -244,9 +255,6 @@ fun WinPlaySearchCapsule(
 
 enum class PlasmaButtonStyle { PRIMARY, GOLD, EMERALD, GHOST, DANGER }
 
-/**
- * Tactile Sculpted AMOLED Hardware Button with pill-chamfer radius & spring feedback.
- */
 @Composable
 fun WinPlayPlasmaButton(
     text: String,
@@ -260,185 +268,155 @@ fun WinPlayPlasmaButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.96f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (isPressed && enabled) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
         label = "btn_scale"
     )
 
-    val shape = RoundedCornerShape(if (compact) 11.dp else 13.dp)
-    val (bgColor, borderColor, contentColor) = when (style) {
-        PlasmaButtonStyle.PRIMARY -> Triple(WinPlayColors.AccentWhite, WinPlayColors.AccentWhite, Color.Black)
-        PlasmaButtonStyle.GOLD -> Triple(WinPlayColors.StatusGold, WinPlayColors.StatusGold, Color.Black)
-        PlasmaButtonStyle.EMERALD -> Triple(WinPlayColors.StatusGreen, WinPlayColors.StatusGreen, Color.Black)
-        PlasmaButtonStyle.DANGER -> Triple(WinPlayColors.StatusRed, WinPlayColors.StatusRed, Color.White)
-        PlasmaButtonStyle.GHOST -> Triple(WinPlayColors.SurfaceMid, WinPlayColors.HairlineStrong, WinPlayColors.TextPrimary)
+    val bgBrush = when (style) {
+        PlasmaButtonStyle.PRIMARY -> WinPlayColors.HeroPrimaryGradient
+        PlasmaButtonStyle.GOLD -> WinPlayColors.GoldTrainerGradient
+        PlasmaButtonStyle.EMERALD -> WinPlayColors.EmeraldReadyGradient
+        PlasmaButtonStyle.DANGER -> WinPlayColors.DangerGradient
+        PlasmaButtonStyle.GHOST -> Brush.horizontalGradient(listOf(WinPlayColors.ObsidianElevated, WinPlayColors.ObsidianCard))
+    }
+    val borderColor = when (style) {
+        PlasmaButtonStyle.PRIMARY -> WinPlayColors.AccentCyan.copy(alpha = 0.55f)
+        PlasmaButtonStyle.GOLD -> WinPlayColors.StatusGold.copy(alpha = 0.55f)
+        PlasmaButtonStyle.EMERALD -> WinPlayColors.StatusGreen.copy(alpha = 0.55f)
+        PlasmaButtonStyle.DANGER -> WinPlayColors.StatusRed.copy(alpha = 0.55f)
+        PlasmaButtonStyle.GHOST -> WinPlayColors.GlassBorderStrong
+    }
+    val contentColor = when (style) {
+        PlasmaButtonStyle.GOLD -> Color(0xFF0A0A0D)
+        else -> Color.White
     }
 
-    val effectiveAlpha = if (enabled) 1f else 0.38f
-
-    Box(
-        contentAlignment = Alignment.Center,
+    val shape = RoundedCornerShape(if (compact) 11.dp else 14.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
         modifier = modifier
             .scale(scale)
+            .height(if (compact) 36.dp else 44.dp)
             .clip(shape)
-            .background(bgColor.copy(alpha = bgColor.alpha * effectiveAlpha))
-            .border(1.dp, borderColor.copy(alpha = borderColor.alpha * effectiveAlpha), shape)
+            .background(if (enabled) bgBrush else Brush.horizontalGradient(listOf(WinPlayColors.ObsidianCard, WinPlayColors.ObsidianCard)))
+            .border(1.dp, if (enabled) borderColor else WinPlayColors.GlassBorderSubtle, shape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
                 indication = null,
                 onClick = onClick
             )
-            .padding(
-                horizontal = if (compact) 12.dp else 14.dp,
-                vertical = if (compact) 8.dp else 10.dp
-            )
+            .padding(horizontal = if (compact) 12.dp else 16.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(if (compact) 15.dp else 16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(
-                text = text,
-                color = contentColor,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = if (compact) 11.5.sp else 12.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) contentColor else WinPlayColors.TextMuted,
+                modifier = Modifier.size(if (compact) 14.5.dp else 16.5.dp)
             )
+            Spacer(Modifier.width(6.dp))
         }
+        Text(
+            text = text,
+            color = if (enabled) contentColor else WinPlayColors.TextMuted,
+            fontSize = if (compact) 11.5.sp else 13.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.2.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
-/**
- * Redesigned Precision AMOLED Toggle Switch with inner indicator dot & fluid spring slide.
- */
 @Composable
 fun WinPlayToggle(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    activeColor: Color = WinPlayColors.AccentWhite
+    activeColor: Color = WinPlayColors.AccentCyan
 ) {
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 22.dp else 3.dp,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-        label = "toggle_thumb"
-    )
+    val effectiveActive = if (activeColor == WinPlayColors.AccentWhite) WinPlayColors.AccentCyan else activeColor
     val trackColor by animateColorAsState(
-        targetValue = if (checked) activeColor else WinPlayColors.SurfaceHigh,
+        targetValue = if (checked) effectiveActive.copy(alpha = 0.30f) else WinPlayColors.ObsidianElevated,
         animationSpec = tween(180),
         label = "toggle_track"
     )
-    val borderColor by animateColorAsState(
-        targetValue = if (checked) activeColor else WinPlayColors.HairlineStrong,
-        animationSpec = tween(180),
-        label = "toggle_border"
-    )
     val thumbColor by animateColorAsState(
-        targetValue = if (checked) Color.Black else WinPlayColors.TextSecondary,
+        targetValue = if (checked) effectiveActive else WinPlayColors.TextSecondary,
         animationSpec = tween(180),
-        label = "toggle_dot"
+        label = "toggle_thumb"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 20.dp else 3.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        label = "toggle_offset"
     )
 
     Box(
-        contentAlignment = Alignment.CenterStart,
         modifier = modifier
-            .size(width = 46.dp, height = 26.dp)
+            .size(width = 44.dp, height = 25.dp)
             .clip(CircleShape)
             .background(trackColor)
-            .border(1.dp, borderColor, CircleShape)
+            .border(1.dp, if (checked) effectiveActive.copy(alpha = 0.75f) else WinPlayColors.GlassBorderStrong, CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onCheckedChange(!checked) }
+                indication = null,
+                onClick = { onCheckedChange(!checked) }
+            ),
+        contentAlignment = Alignment.CenterStart
     ) {
         Box(
-            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .offset(x = thumbOffset)
-                .size(20.dp)
+                .size(19.dp)
                 .clip(CircleShape)
                 .background(thumbColor)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(if (checked) activeColor else WinPlayColors.SurfaceLow)
-            )
-        }
+        )
     }
 }
 
-/**
- * Fluid Pill Filter Chip with optional leading icon & animated contrast transition.
- */
 @Composable
 fun WinPlayFilterPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    accentColor: Color = WinPlayColors.AccentWhite,
+    accentColor: Color = WinPlayColors.AccentCyan,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null
 ) {
-    val bg by animateColorAsState(
-        targetValue = if (selected) accentColor else WinPlayColors.SurfaceLow,
-        animationSpec = tween(180),
-        label = "pill_bg"
-    )
-    val border by animateColorAsState(
-        targetValue = if (selected) accentColor else WinPlayColors.HairlineBorder,
-        animationSpec = tween(180),
-        label = "pill_border"
-    )
-    val textColor by animateColorAsState(
-        targetValue = if (selected) {
-            if (accentColor == WinPlayColors.AccentWhite || accentColor == WinPlayColors.StatusGold || accentColor == WinPlayColors.StatusGreen) {
-                Color.Black
-            } else Color.White
-        } else WinPlayColors.TextSecondary,
-        animationSpec = tween(180),
-        label = "pill_text"
-    )
+    val activeAccent = if (accentColor == WinPlayColors.AccentWhite) WinPlayColors.AccentIndigo else accentColor
+    val bg = if (selected) activeAccent.copy(alpha = 0.22f) else WinPlayColors.ObsidianCard
+    val border = if (selected) activeAccent.copy(alpha = 0.75f) else WinPlayColors.GlassBorderSubtle
+    val textColor = if (selected) Color.White else WinPlayColors.TextSecondary
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(CircleShape)
             .background(bg)
-            .border(1.dp, border, RoundedCornerShape(14.dp))
+            .border(1.dp, border, CircleShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = textColor, modifier = Modifier.size(13.dp))
-            Spacer(Modifier.width(5.dp))
+            Icon(icon, contentDescription = null, tint = if (selected) activeAccent else WinPlayColors.TextMuted, modifier = Modifier.size(13.dp))
+        } else if (selected) {
+            Box(Modifier.size(6.dp).clip(CircleShape).background(activeAccent))
         }
         Text(
             text = label,
             color = textColor,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             fontSize = 11.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
             maxLines = 1
         )
     }
 }
 
-/**
- * Fluid Liquid Glass Segmented Switcher with spring-animated sliding pill indicator.
- */
 @Composable
 fun WinPlaySegmentedBar(
     options: List<String>,
@@ -447,59 +425,33 @@ fun WinPlaySegmentedBar(
     modifier: Modifier = Modifier
 ) {
     if (options.isEmpty()) return
-    val clamped = selectedIndex.coerceIn(0, options.lastIndex)
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(40.dp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color(0xE014141D), Color(0xF00B0B10))
-                )
-            )
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f))
-                ),
-                shape = RoundedCornerShape(20.dp)
-            )
+            .height(42.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(WinPlayColors.ObsidianBase)
+            .border(1.dp, WinPlayColors.GlassBorderSubtle, RoundedCornerShape(14.dp))
             .padding(3.dp)
     ) {
-        val slotWidth = maxWidth / options.size
-        val pillOffset by animateDpAsState(
-            targetValue = slotWidth * clamped,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
-            label = "seg_liquid_pill"
+        val segWidth = maxWidth / options.size
+        val indicatorOffset by animateDpAsState(
+            targetValue = segWidth * selectedIndex.coerceIn(0, options.lastIndex),
+            animationSpec = spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessMediumLow),
+            label = "seg_offset"
         )
         Box(
             modifier = Modifier
-                .offset(x = pillOffset)
-                .width(slotWidth)
+                .offset(x = indicatorOffset)
+                .width(segWidth)
                 .fillMaxSize()
-                .clip(RoundedCornerShape(17.dp))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.09f))
-                    )
-                )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.10f))
-                    ),
-                    shape = RoundedCornerShape(17.dp)
-                )
+                .clip(RoundedCornerShape(11.dp))
+                .background(Brush.horizontalGradient(listOf(WinPlayColors.AccentIndigo.copy(alpha = 0.85f), WinPlayColors.AccentCyan.copy(alpha = 0.65f))))
+                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(11.dp))
         )
         Row(modifier = Modifier.fillMaxSize()) {
             options.forEachIndexed { idx, label ->
-                val selected = idx == clamped
-                val txt by animateColorAsState(
-                    targetValue = if (selected) Color.White else WinPlayColors.TextSecondary,
-                    animationSpec = tween(180),
-                    label = "seg_txt_$idx"
-                )
+                val active = idx == selectedIndex
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -507,15 +459,15 @@ fun WinPlaySegmentedBar(
                         .fillMaxSize()
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onSelect(idx) }
-                        .padding(horizontal = 4.dp)
+                            indication = null,
+                            onClick = { onSelect(idx) }
+                        )
                 ) {
                     Text(
                         text = label,
-                        color = txt,
+                        color = if (active) Color.White else WinPlayColors.TextSecondary,
                         fontSize = 11.5.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -532,15 +484,6 @@ data class DockDestination(
     val accent: Color
 )
 
-/**
- * Apple Music-Inspired Liquid Glass Floating Navigation Bar (v3.2).
- *
- * Features:
- * - Translucent frosted multi-stop Liquid Glass pill container with specular top rim lighting.
- * - Physics-driven sliding glass lens pill (`animateDpAsState` + spring bounce) that glides
- *   fluidly behind the active destination across all 5 tabs.
- * - Tactile icon scale spring & crisp active tinting with zero overlapping labels.
- */
 @Composable
 fun WinPlayFloatingDock(
     destinations: List<DockDestination>,
@@ -549,98 +492,62 @@ fun WinPlayFloatingDock(
     modifier: Modifier = Modifier
 ) {
     if (destinations.isEmpty()) return
-    val clampedIndex = selectedIndex.coerceIn(0, destinations.lastIndex)
-    val activeAccent by animateColorAsState(
-        targetValue = destinations[clampedIndex].accent,
-        animationSpec = tween(220),
-        label = "dock_active_accent"
-    )
-
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    0.42f to Color(0xB8000000),
-                    1f to Color(0xF5000000)
-                )
-            )
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
     ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(62.dp)
-                .clip(RoundedCornerShape(31.dp))
+                .height(64.dp)
+                .clip(RoundedCornerShape(24.dp))
                 .background(
                     Brush.verticalGradient(
-                        0f to Color(0xDC1B1B25),
-                        0.45f to Color(0xE80F0F16),
-                        1f to Color(0xF208080D)
+                        listOf(Color(0xE8161E31), Color(0xF20B0F1A))
                     )
                 )
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = 0.30f),
-                        0.5f to Color.White.copy(alpha = 0.09f),
-                        1f to Color.White.copy(alpha = 0.16f)
-                    ),
-                    shape = RoundedCornerShape(31.dp)
-                )
-                .padding(5.dp)
+                .border(1.dp, WinPlayColors.SpecularBorderBrush, RoundedCornerShape(24.dp))
+                .padding(horizontal = 5.dp, vertical = 5.dp)
         ) {
-            val slotWidth = maxWidth / destinations.size
-            val slidingOffset by animateDpAsState(
-                targetValue = slotWidth * clampedIndex,
-                animationSpec = spring(dampingRatio = 0.70f, stiffness = 340f),
-                label = "liquid_glass_pill_slide"
+            val itemWidth = maxWidth / destinations.size
+            val clampedIdx = selectedIndex.coerceIn(0, destinations.lastIndex)
+            val activeAccent = destinations[clampedIdx].accent
+            val lensOffset by animateDpAsState(
+                targetValue = itemWidth * clampedIdx,
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+                label = "dock_lens"
             )
 
-            // Sliding Liquid Glass Lens Pill (Apple Music-style translucent specular capsule)
             Box(
                 modifier = Modifier
-                    .offset(x = slidingOffset)
-                    .width(slotWidth)
+                    .offset(x = lensOffset)
+                    .width(itemWidth)
                     .fillMaxSize()
-                    .clip(RoundedCornerShape(26.dp))
+                    .clip(RoundedCornerShape(19.dp))
                     .background(
                         Brush.verticalGradient(
-                            0f to Color.White.copy(alpha = 0.22f),
-                            0.48f to activeAccent.copy(alpha = 0.15f),
-                            1f to Color.White.copy(alpha = 0.08f)
+                            listOf(activeAccent.copy(alpha = 0.28f), activeAccent.copy(alpha = 0.10f))
                         )
                     )
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.verticalGradient(
-                            0f to Color.White.copy(alpha = 0.50f),
-                            0.65f to activeAccent.copy(alpha = 0.28f),
-                            1f to Color.White.copy(alpha = 0.14f)
-                        ),
-                        shape = RoundedCornerShape(26.dp)
-                    )
+                    .border(1.dp, activeAccent.copy(alpha = 0.50f), RoundedCornerShape(19.dp))
             )
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxSize()
-            ) {
+            Row(modifier = Modifier.fillMaxSize()) {
                 destinations.forEachIndexed { idx, dest ->
-                    val isSelected = clampedIndex == idx
-                    val tint by animateColorAsState(
-                        targetValue = if (isSelected) Color.White else WinPlayColors.TextMuted,
-                        animationSpec = tween(200),
-                        label = "dock_tint_${dest.index}"
-                    )
+                    val selected = idx == clampedIdx
                     val iconScale by animateFloatAsState(
-                        targetValue = if (isSelected) 1.10f else 0.94f,
-                        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
-                        label = "dock_scale_${dest.index}"
+                        targetValue = if (selected) 1.12f else 0.96f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                        label = "dock_scale_$idx"
                     )
-
+                    val tint by animateColorAsState(
+                        targetValue = if (selected) Color.White else WinPlayColors.TextMuted,
+                        animationSpec = tween(160),
+                        label = "dock_tint_$idx"
+                    )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
@@ -649,24 +556,23 @@ fun WinPlayFloatingDock(
                             .fillMaxSize()
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) { onSelect(dest.index) }
-                            .padding(horizontal = 2.dp)
+                                indication = null,
+                                onClick = { onSelect(dest.index) }
+                            )
                     ) {
                         Icon(
                             imageVector = dest.icon,
                             contentDescription = dest.label,
-                            tint = if (isSelected && dest.accent != WinPlayColors.AccentWhite) dest.accent else tint,
-                            modifier = Modifier.size(19.dp).scale(iconScale)
+                            tint = if (selected) dest.accent else tint,
+                            modifier = Modifier.size(20.dp).scale(iconScale)
                         )
-                        Spacer(Modifier.height(2.5.dp))
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = dest.label,
-                            color = if (isSelected) Color.White else WinPlayColors.TextMuted,
-                            fontSize = 9.5.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = tint,
+                            fontSize = 10.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
                         )
                     }
                 }
@@ -675,9 +581,6 @@ fun WinPlayFloatingDock(
     }
 }
 
-/**
- * Top Non-Overlapping Pure Black Toast Notification Pill.
- */
 @Composable
 fun WinPlayTopToast(
     message: String?,
@@ -686,51 +589,36 @@ fun WinPlayTopToast(
 ) {
     AnimatedVisibility(
         visible = !message.isNullOrBlank(),
-        enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(tween(180)),
-        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(tween(150)),
+        enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
         modifier = modifier
-            .fillMaxWidth()
             .statusBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier
-                .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xF5111118))
-                .border(1.dp, WinPlayColors.HairlineStrong, RoundedCornerShape(14.dp))
+                .background(WinPlayColors.ObsidianElevated)
+                .border(1.dp, WinPlayColors.AccentCyan.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                 .clickable(onClick = onDismiss)
-                .padding(horizontal = 13.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(WinPlayColors.StatusGreen)
-            )
-            Spacer(Modifier.width(10.dp))
+            Box(Modifier.size(8.dp).clip(CircleShape).background(WinPlayColors.AccentCyan))
             Text(
                 text = message.orEmpty(),
                 color = WinPlayColors.TextPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f)
-            )
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Dismiss",
-                tint = WinPlayColors.TextSecondary,
-                modifier = Modifier.size(15.dp)
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
         }
     }
 }
 
-/**
- * Sculpted AMOLED Cartridge Cover Artwork when a game has no cover file on disk.
- */
 @Composable
 fun WinPlayProceduralCover(
     title: String,
@@ -739,99 +627,102 @@ fun WinPlayProceduralCover(
     modifier: Modifier = Modifier
 ) {
     val initials = remember(title) {
-        val parts = title.split(Regex("[\\s._-]+")).filter { it.isNotBlank() }
-        if (parts.size >= 2) "${parts[0].first()}${parts[1].first()}".uppercase()
-        else title.take(2).uppercase().ifBlank { "WP" }
+        title.split(' ', '_', '-').filter { it.isNotBlank() }.take(2)
+            .joinToString("") { it.first().uppercase() }.ifBlank { "WP" }
     }
-
     Box(
         modifier = modifier
-            .fillMaxSize()
             .background(
                 Brush.linearGradient(
-                    colors = listOf(Color(0xFF0A0A0F), Color(0xFF101018), Color(0xFF07070A))
+                    colors = listOf(accent.copy(alpha = 0.34f), WinPlayColors.ObsidianCard, WinPlayColors.ObsidianVoid)
                 )
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val step = 18.dp.toPx()
-            val grid = Color.White.copy(alpha = 0.032f)
-            var x = step
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(accent.copy(alpha = 0.35f), Color.Transparent),
+                    center = Offset(size.width * 0.85f, size.height * 0.18f),
+                    radius = size.minDimension * 0.9f
+                ),
+                center = Offset(size.width * 0.85f, size.height * 0.18f),
+                radius = size.minDimension * 0.9f
+            )
+            val step = 28.dp.toPx()
+            var x = 0f
             while (x < size.width) {
-                drawLine(grid, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
+                drawLine(Color.White.copy(alpha = 0.04f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 1f)
                 x += step
             }
-            var y = step
+            var y = 0f
             while (y < size.height) {
-                drawLine(grid, Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
+                drawLine(Color.White.copy(alpha = 0.04f), Offset(0f, y), Offset(size.width, y), strokeWidth = 1f)
                 y += step
             }
-            drawLine(accent.copy(alpha = 0.75f), Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 4f)
         }
-
         Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.align(Alignment.Center)
+            verticalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxSize().padding(12.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.45f))
+                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = engineBadge,
+                    color = accent,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
             Text(
                 text = initials,
-                color = Color.White,
-                fontSize = 21.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 1.6.sp
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = engineBadge,
-                color = accent.copy(alpha = 0.9f),
-                fontSize = 9.5.sp,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold
+                color = Color.White.copy(alpha = 0.22f),
+                fontSize = 38.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-1).sp
             )
         }
     }
 }
 
-/**
- * Clean AMOLED Linear Progress Bar.
- */
 @Composable
 fun WinPlayAnimatedProgressBar(
     progress: Float,
-    accent: Color = WinPlayColors.AccentBlue,
+    accent: Color = WinPlayColors.AccentCyan,
     modifier: Modifier = Modifier
 ) {
-    val animated by animateFloatAsState(
-        targetValue = progress.coerceIn(0.02f, 1f),
-        animationSpec = tween(160),
-        label = "dl_prog"
+    val clamped by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = tween(220),
+        label = "progress_bar"
     )
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .height(5.dp)
+            .height(6.dp)
             .clip(CircleShape)
-            .background(WinPlayColors.SurfaceHigh)
+            .background(WinPlayColors.ObsidianVoid)
+            .border(0.5.dp, WinPlayColors.GlassBorderSubtle, CircleShape)
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(animated)
-                .height(5.dp)
+                .fillMaxWidth(clamped)
+                .fillMaxSize()
                 .clip(CircleShape)
-                .background(accent)
+                .background(Brush.horizontalGradient(listOf(WinPlayColors.AccentIndigo, accent)))
         )
     }
 }
 
-/**
- * Medium-Range Clean Screen Header (refined, crisp, zero oversized titles).
- */
 @Composable
 fun WinPlaySectionHeader(
     eyebrow: String,
     title: String,
-    accent: Color = WinPlayColors.AccentBlue,
+    accent: Color = WinPlayColors.AccentCyan,
     trailing: @Composable (() -> Unit)? = null
 ) {
     Row(
@@ -841,17 +732,22 @@ fun WinPlaySectionHeader(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = title,
-                style = MaterialTheme.typography.headlineMedium,
-                color = WinPlayColors.TextPrimary
+                text = eyebrow.uppercase(),
+                color = accent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.2.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            if (eyebrow.isNotBlank()) {
-                Text(
-                    text = eyebrow,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = WinPlayColors.TextSecondary
-                )
-            }
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = title,
+                color = WinPlayColors.TextPrimary,
+                fontSize = 23.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.5).sp
+            )
         }
         if (trailing != null) trailing()
     }

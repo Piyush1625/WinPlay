@@ -48,7 +48,7 @@ data class AuditReport(
     val passCount: Int get() = findings.count { it.severity == AuditSeverity.PASS }
 
     fun toPlainTextReport(): String = buildString {
-        appendLine("WinPlay Diagnostic Bug Audit Report")
+        appendLine("WinPlay v4.0 System Audit Report")
         appendLine("Health Score: $scorePercent% ($bugCount bugs, $warningCount warnings, $passCount passed)")
         appendLine("--------------------------------------------------")
         findings.forEach { f ->

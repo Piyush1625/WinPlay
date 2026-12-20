@@ -67,7 +67,7 @@ import com.winplay.sdk.WinPlayCheatProfile
 import kotlin.math.roundToInt
 
 /**
- * Pure Black AMOLED Tactical Game Trainer (WinPlay v3.0).
+ * Obsidian Glass Console Tactical Game Trainer (WinPlay v4.0).
  *
  * 16 Custom-Icon Cheat Modules across 3 structured workspaces:
  * - **Core Cheats (8 tiles):** Money Cheat, Unlimited Life, Unlimited Gold, Game Speed (1x–4x),
@@ -389,8 +389,8 @@ fun CheatEngineScreen(
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedBorderColor = WinPlayColors.StatusGold,
                                         unfocusedBorderColor = WinPlayColors.HairlineBorder,
-                                        focusedContainerColor = WinPlayColors.AmoledBlack,
-                                        unfocusedContainerColor = WinPlayColors.AmoledBlack
+                                        focusedContainerColor = WinPlayColors.ObsidianBase,
+                                        unfocusedContainerColor = WinPlayColors.ObsidianBase
                                     ),
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -531,7 +531,7 @@ fun CheatEngineScreen(
                                     .fillMaxWidth()
                                     .aspectRatio(16f / 9f)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(WinPlayColors.AmoledBlack)
+                                    .background(WinPlayColors.ObsidianBase)
                                     .border(1.dp, WinPlayColors.HairlineStrong, RoundedCornerShape(14.dp))
                             ) {
                                 // Show reserved Menu (Top-Left) & FPS (Top-Center) so user sees zero overlap!

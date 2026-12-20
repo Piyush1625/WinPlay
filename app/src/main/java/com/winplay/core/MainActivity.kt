@@ -34,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
-import com.winplay.core.audit.AiRepairAction
 import com.winplay.core.audit.AuditFixAction
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.data.db.SaveSnapshotEntity
@@ -46,7 +45,6 @@ import com.winplay.core.scanner.EngineType
 import com.winplay.core.scanner.ExecutionBackend
 import com.winplay.core.scanner.SafPathResolver
 import com.winplay.core.ui.WinPlayViewModel
-import com.winplay.core.ui.components.AiHealCenterDialog
 import com.winplay.core.ui.components.BugAuditDialog
 import com.winplay.core.ui.components.DockDestination
 import com.winplay.core.ui.components.WinPlayAtmosphericCanvas
@@ -165,7 +163,7 @@ class MainActivity : ComponentActivity() {
                 darkTheme = settings.darkTheme,
                 dynamicColor = settings.dynamicMaterialYou
             ) {
-                AmoledConsoleRootShell(
+                ObsidianConsoleRootShell(
                     viewModel = viewModel,
                     gamepadMonitor = gamepadMonitor,
                     hasAllFilesAccess = hasAllFilesAccessState.value,
@@ -231,7 +229,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Full Gamepad L1 / R1 Tab Switching across the Console UI (Feature #50). */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && viewModel.settings.value.gamepadUiNavigation) {
             when (event.keyCode) {
@@ -265,7 +262,6 @@ class MainActivity : ComponentActivity() {
         val engine = EngineType.byId(game.engineTypeId)
         val settings = viewModel.settings.value
 
-        // For Ren'Py 8/7: prefer installed Native ARM64 APK (~2s instant boot!) unless user explicitly opens cheats/editor in-app
         if ((engine == EngineType.RENPY_8 || engine == EngineType.RENPY_7) && !openLayoutEditor && !openCheatsDrawer) {
             val nativeApk = viewModel.installedPlugins.value.firstOrNull {
                 !it.isInAppRuntimePack && it.engineId == engine.pluginEngineId
@@ -346,7 +342,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AmoledConsoleRootShell(
+private fun ObsidianConsoleRootShell(
     viewModel: WinPlayViewModel,
     gamepadMonitor: ConnectedGamepadMonitor,
     hasAllFilesAccess: Boolean,
@@ -383,11 +379,8 @@ private fun AmoledConsoleRootShell(
     val statusMsg by viewModel.statusMessage.collectAsState()
     val auditReport by viewModel.auditReport.collectAsState()
     val auditRunning by viewModel.auditRunning.collectAsState()
-    val aiHealthSnapshot by viewModel.aiHealthSnapshot.collectAsState()
-    val aiHealRunning by viewModel.aiHealRunning.collectAsState()
     val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsState()
     val rtpSlots by viewModel.rtpSlots.collectAsState()
-    val selfHealEvents by viewModel.selfHealEvents.collectAsState()
     val controllers by gamepadMonitor.controllers.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
@@ -434,8 +427,8 @@ private fun AmoledConsoleRootShell(
 
     val destinations = remember {
         listOf(
-            DockDestination(0, "Library", WinPlayIcons.ConsoleHome, WinPlayColors.AccentWhite),
-            DockDestination(1, "Engines", WinPlayIcons.EngineHub, WinPlayColors.AccentBlue),
+            DockDestination(0, "Library", WinPlayIcons.ConsoleHome, WinPlayColors.AccentIndigo),
+            DockDestination(1, "Engines", WinPlayIcons.EngineHub, WinPlayColors.AccentCyan),
             DockDestination(2, "Cheats", WinPlayIcons.TrainerBolt, WinPlayColors.StatusGold),
             DockDestination(3, "Vault", WinPlayIcons.SaveVault, WinPlayColors.StatusGreen),
             DockDestination(4, "Settings", WinPlayIcons.SystemDial, WinPlayColors.AccentViolet)
@@ -450,10 +443,10 @@ private fun AmoledConsoleRootShell(
         AnimatedContent(
             targetState = activeDetailGame?.id ?: "tab_$currentTab",
             transitionSpec = {
-                val dur = if (settings.ambientAnimations) 200 else 0
+                val dur = if (settings.ambientAnimations) 220 else 0
                 fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
             },
-            label = "amoled_router"
+            label = "obsidian_router"
         ) { target ->
             if (activeDetailGame != null && target == activeDetailGame.id) {
                 val mods by viewModel.observeModsForGame(activeDetailGame.id).collectAsState(initial = emptyList())
@@ -461,9 +454,18 @@ private fun AmoledConsoleRootShell(
                 val crashes by viewModel.observeCrashLogs(activeDetailGame.id).collectAsState(initial = emptyList())
                 val conflicts = remember(mods) { viewModel.detectModConflicts(mods) }
                 val screenshots = remember(activeDetailGame.title) { viewModel.listGameScreenshots(activeDetailGame.title) }
+                val preFlight = remember(activeDetailGame, installedPlugins, windowsContainers, hasAllFilesAccess) {
+                    viewModel.inspectGamePreFlight(activeDetailGame)
+                }
+                var rpgSaveReloadTick by remember { mutableIntStateOf(0) }
+                val rpgSaves = remember(activeDetailGame.id, rpgSaveReloadTick, snaps.size) {
+                    viewModel.inspectRpgSaveFiles(activeDetailGame)
+                }
 
                 GameDetailScreen(
                     game = activeDetailGame,
+                    preFlight = preFlight,
+                    rpgSaveFiles = rpgSaves,
                     mods = mods,
                     modConflicts = conflicts,
                     snapshots = snaps,
@@ -475,8 +477,12 @@ private fun AmoledConsoleRootShell(
                     windowsContainers = windowsContainers,
                     onBack = { selectedGameId = null },
                     onPlay = { openCheats -> onLaunchGame(activeDetailGame, false, openCheats) },
-                    onRunBugAudit = { viewModel.openAiHealCenter(hasAllFilesAccess) },
+                    onRunBugAudit = viewModel::runBugAudit,
                     onExportDiagnosticBundle = { onPickExportDiagnostics(activeDetailGame) },
+                    onExportWinlatorShortcut = { viewModel.exportWinlatorShortcut(activeDetailGame) },
+                    onPatchRpgSaveGold = { file, newGold ->
+                        viewModel.patchRpgSaveGold(file, newGold) { rpgSaveReloadTick++ }
+                    },
                     onUpdateCollectionTag = { tag -> viewModel.updateCollectionTag(activeDetailGame.id, tag) },
                     onSetScreenshotAsCover = { path -> viewModel.setScreenshotAsCover(activeDetailGame.id, path) },
                     onDownloadRecommendedPlugin = { entry ->
@@ -516,7 +522,6 @@ private fun AmoledConsoleRootShell(
                         installedRuntimeCount = installedPlugins.size,
                         totalModCount = allMods.size,
                         totalSnapshotCount = allSnapshots.size,
-                        selfHealCount = selfHealEvents.size,
                         searchQuery = searchQuery,
                         engineFilter = engineFilter,
                         gridView = settings.libraryGridView,
@@ -528,7 +533,7 @@ private fun AmoledConsoleRootShell(
                         onToggleGridView = viewModel::setLibraryGridView,
                         onSortModeChange = viewModel::setLibrarySortMode,
                         onRequestAllFilesAccess = onRequestAllFilesAccess,
-                        onRunSelfHealAndAudit = { viewModel.openAiHealCenter(hasAllFilesAccess) },
+                        onRunSystemAudit = viewModel::runBugAudit,
                         onPickSingleGameFolder = onPickSingleGameFolder,
                         onPickLibraryParentFolder = onPickLibraryParentFolder,
                         onPickZipArchive = onPickZipArchive,
@@ -577,12 +582,12 @@ private fun AmoledConsoleRootShell(
                     4 -> SettingsScreen(
                         settings = settings,
                         hasAllFilesAccess = hasAllFilesAccess,
-                        auditRunning = auditRunning || aiHealRunning,
+                        auditRunning = auditRunning,
                         cacheSizeBytes = cacheSizeBytes,
-                        selfHealEvents = selfHealEvents,
                         connectedControllers = controllers,
                         windowsContainers = windowsContainers,
-                        onRunSelfHealAndAudit = { viewModel.openAiHealCenter(hasAllFilesAccess) },
+                        onRunSystemAudit = viewModel::runBugAudit,
+                        onRescanCovers = viewModel::rescanMissingCovers,
                         onExportDiagnosticBundle = { onPickExportDiagnostics(null) },
                         onClearPackCache = viewModel::clearPackCache,
                         onPickCloudSyncFolder = onPickCloudSyncFolder,
@@ -590,7 +595,6 @@ private fun AmoledConsoleRootShell(
                         onDarkThemeChange = viewModel::setDarkTheme,
                         onDynamicMaterialYouChange = viewModel::setDynamicMaterialYou,
                         onAmbientAnimationsChange = viewModel::setAmbientAnimations,
-                        onAutoSelfHealChange = viewModel::setAutoSelfHeal,
                         onDefaultFpsHudChange = viewModel::setDefaultShowFpsHud,
                         onShowExtendedTelemetryChange = viewModel::setShowExtendedTelemetry,
                         onDefaultFpsCapChange = viewModel::setDefaultFpsCap,
@@ -623,38 +627,6 @@ private fun AmoledConsoleRootShell(
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
-        aiHealthSnapshot?.let { snapshot ->
-            AiHealCenterDialog(
-                snapshot = snapshot,
-                isHealing = aiHealRunning,
-                onDeepAutoHealAll = { viewModel.runDeepAiAutoHeal(hasAllFilesAccess) },
-                onApplyDiagnosisFix = { diag ->
-                    when (diag.action) {
-                        AiRepairAction.REQUEST_STORAGE_ACCESS -> {
-                            viewModel.dismissAiHealCenter()
-                            onRequestAllFilesAccess()
-                        }
-                        AiRepairAction.INSTALL_RENPY_PACK -> {
-                            viewModel.dismissAiHealCenter()
-                            selectedGameId = null
-                            currentTab = 1
-                        }
-                        else -> viewModel.applyAiDiagnosisFix(diag, hasAllFilesAccess)
-                    }
-                },
-                onRefreshScan = { viewModel.openAiHealCenter(hasAllFilesAccess) },
-                onOpenFullAudit = {
-                    viewModel.dismissAiHealCenter()
-                    viewModel.runBugAudit()
-                },
-                onExportDiagnosticZip = {
-                    viewModel.dismissAiHealCenter()
-                    onPickExportDiagnostics(activeDetailGame)
-                },
-                onDismiss = viewModel::dismissAiHealCenter
-            )
-        }
-
         auditReport?.let { report ->
             BugAuditDialog(
                 report = report,
@@ -677,7 +649,7 @@ private fun AmoledConsoleRootShell(
                         AuditFixAction.NONE -> Unit
                     }
                 },
-                onCopiedReport = { viewModel.showStatus("Copied full bug audit report to clipboard") }
+                onCopiedReport = { viewModel.showStatus("Copied full system audit report to clipboard") }
             )
         }
     }

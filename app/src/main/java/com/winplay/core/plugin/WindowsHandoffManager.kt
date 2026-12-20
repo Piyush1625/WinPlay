@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import java.io.File
 
 data class WindowsContainerApp(
     val packageName: String,
@@ -14,11 +15,6 @@ data class WindowsContainerApp(
     val installed: Boolean
 )
 
-/**
- * Detects installed Android Windows compatibility containers (Winlator variants, GameHub, Mobox)
- * and hands off compiled x86/x64 Windows PE `.exe` games cleanly while copying the executable
- * path to clipboard for effortless shortcut setup inside the container.
- */
 class WindowsHandoffManager(private val context: Context) {
 
     private val knownContainers = listOf(
@@ -44,7 +40,6 @@ class WindowsHandoffManager(private val context: Context) {
     }
 
     fun launchHandoff(containerPackage: String, exeAbsolutePath: String, gameTitle: String): Result<String> {
-        // Copy exact executable path to clipboard so users can paste directly into Winlator shortcut wizard
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("WinPlay Windows EXE Path", exeAbsolutePath))
 
@@ -58,6 +53,26 @@ class WindowsHandoffManager(private val context: Context) {
             context.startActivity(launchIntent)
             "Launched $containerPackage • Copied .exe path to clipboard"
         }
+    }
+
+    fun generateWinlatorDesktopFile(gameTitle: String, exeAbsolutePath: String): Result<File> = runCatching {
+        val outDir = File(context.getExternalFilesDir(null) ?: context.filesDir, "winlator_shortcuts").apply { mkdirs() }
+        val safeName = gameTitle.replace(Regex("[^a-zA-Z0-9._ -]"), "_").trim().ifBlank { "WinPlayGame" }
+        val winePath = exeAbsolutePath
+            .replace("/storage/emulated/0/", "D:\\")
+            .replace('/', '\\')
+        val outFile = File(outDir, "$safeName.desktop")
+        outFile.writeText(
+            """
+            [Desktop Entry]
+            Name=$gameTitle
+            Exec=env WINEPREFIX="/home/xuser/.wine" wine "$winePath"
+            Type=Application
+            StartupNotify=true
+            """.trimIndent() + "\n",
+            Charsets.UTF_8
+        )
+        outFile
     }
 
     @Suppress("DEPRECATION")
