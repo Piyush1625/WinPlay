@@ -1,22 +1,44 @@
 package com.winplay.core.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -24,30 +46,42 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.ui.components.PlasmaButtonStyle
 import com.winplay.core.ui.components.WinPlayFilterPill
-import com.winplay.core.ui.components.WinPlayGroupDivider
+import com.winplay.core.ui.components.WinPlayGlassCard
 import com.winplay.core.ui.components.WinPlayGroupedCard
 import com.winplay.core.ui.components.WinPlayPlasmaButton
 import com.winplay.core.ui.components.WinPlaySectionHeader
+import com.winplay.core.ui.components.WinPlaySegmentedBar
 import com.winplay.core.ui.components.WinPlayToggle
 import com.winplay.core.ui.theme.WinPlayColors
 import com.winplay.sdk.WinPlayCheatProfile
 import kotlin.math.roundToInt
 
 /**
- * Pure Black AMOLED Universal Cheat Engine & Stealth Corner Overlay Configurator.
+ * Pure Black AMOLED Tactical Game Trainer Dashboard.
+ *
+ * Structured into 3 clean, separated workspace tabs:
+ * - **Trainer**: 2x2 interactive tactical cheat tiles (Money, Unlimited Life, Unlimited Gold, Speedhack)
+ *   + 1-tap presets + custom money editor.
+ * - **Modifiers**: 2x2 interactive combat, exploration & Ren'Py dev console tiles.
+ * - **Stealth HUD**: Interactive live 16:9 mini-screen preview to tap any corner & tune opacity live.
  */
 @Composable
 fun CheatEngineScreen(
@@ -59,220 +93,388 @@ fun CheatEngineScreen(
     onLaunchWithCheats: (GameEntity) -> Unit
 ) {
     var selectedGameId by remember(games) { mutableStateOf<String?>(games.firstOrNull()?.id) }
+    var activeSection by remember { mutableIntStateOf(0) }
     val selectedGame = games.firstOrNull { it.id == selectedGameId }
-    val activeProfile = selectedGame?.cheatProfile() ?: globalPreset
-    var customMoneyInput by remember(activeProfile.moneyAmount) {
-        mutableStateOf(activeProfile.moneyAmount.toString())
+    val profile = selectedGame?.cheatProfile() ?: globalPreset
+    var customMoneyDraft by remember(profile.moneyAmount) { mutableStateOf(profile.moneyAmount.toString()) }
+
+    fun update(next: WinPlayCheatProfile) {
+        if (selectedGame != null) onUpdateGameCheat(selectedGame.id, next)
+        else onUpdateGlobalPreset(next)
     }
 
-    fun updateActive(next: WinPlayCheatProfile) {
-        if (selectedGame != null) {
-            onUpdateGameCheat(selectedGame.id, next)
-        } else {
-            onUpdateGlobalPreset(next)
-        }
+    val activeCount = remember(profile) {
+        listOf(
+            profile.moneyCheat,
+            profile.unlimitedLife,
+            profile.unlimitedGold,
+            profile.oneHitKill,
+            profile.noEncounters,
+            profile.walkThroughWalls,
+            profile.renpyDevConsole,
+            profile.speedMultiplier > 1.0f
+        ).count { it }
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
+        // 1. Clean Header + Target Game Selector
         item {
-            WinPlaySectionHeader(
-                eyebrow = "RPG Maker MV/MZ • Ren'Py • Twine • Tyrano",
-                title = "Cheat Engine"
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                WinPlaySectionHeader(
+                    eyebrow = if (profile.masterEnabled) "$activeCount modifier(s) armed" else "Trainer on standby",
+                    title = "Cheat Engine"
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        WinPlayFilterPill("Global Default", selectedGameId == null, { selectedGameId = null }, WinPlayColors.StatusGold)
+                    }
+                    items(games, key = { it.id }) { game ->
+                        WinPlayFilterPill(game.title.take(20), selectedGameId == game.id, { selectedGameId = game.id })
+                    }
+                }
+            }
+        }
+
+        // 2. Power Core Master Control Card
+        item {
+            WinPlayGlassCard(
+                accentColor = if (profile.masterEnabled) WinPlayColors.StatusGold else WinPlayColors.HairlineBorder,
+                cornerRadius = 16.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (profile.masterEnabled) WinPlayColors.StatusGold.copy(alpha = 0.16f) else WinPlayColors.SurfaceMid)
+                                    .border(1.dp, if (profile.masterEnabled) WinPlayColors.StatusGold.copy(alpha = 0.5f) else WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = if (profile.masterEnabled) WinPlayColors.StatusGold else WinPlayColors.TextSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(
+                                    text = selectedGame?.title ?: "Global Trainer",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (profile.masterEnabled) "ARMED • $activeCount ACTIVE" else "STANDBY • TAP TO ARM",
+                                    color = if (profile.masterEnabled) WinPlayColors.StatusGold else WinPlayColors.TextMuted,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        WinPlayToggle(
+                            checked = profile.masterEnabled,
+                            onCheckedChange = { update(profile.copy(masterEnabled = it)) },
+                            activeColor = WinPlayColors.StatusGold
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (selectedGame != null) {
+                            WinPlayPlasmaButton(
+                                text = "Launch & Inject",
+                                onClick = {
+                                    if (!profile.masterEnabled) update(profile.copy(masterEnabled = true))
+                                    onLaunchWithCheats(selectedGame)
+                                },
+                                icon = Icons.Rounded.PlayArrow,
+                                style = PlasmaButtonStyle.GOLD,
+                                compact = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        WinPlayPlasmaButton(
+                            text = "Sync All Games",
+                            onClick = { onApplyPresetToAllGames(profile) },
+                            icon = Icons.Rounded.Sync,
+                            style = PlasmaButtonStyle.GHOST,
+                            compact = true,
+                            modifier = if (selectedGame == null) Modifier.fillMaxWidth() else Modifier
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Separated Workspace Tabs
+        item {
+            WinPlaySegmentedBar(
+                options = listOf("Core Cheats", "Modifiers", "Stealth Corner"),
+                selectedIndex = activeSection,
+                onSelect = { activeSection = it }
             )
         }
 
-        // Target selector
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        when (activeSection) {
+            0 -> {
+                // Quick Archetype Presets
                 item {
-                    WinPlayFilterPill("Global Default", selectedGameId == null, { selectedGameId = null }, WinPlayColors.StatusGold)
-                }
-                items(games, key = { it.id }) { game ->
-                    WinPlayFilterPill(game.title.take(22), selectedGameId == game.id, { selectedGameId = game.id })
-                }
-            }
-        }
-
-        // Master Switch & Quick Launch Group
-        item {
-            WinPlayGroupedCard(title = selectedGame?.title ?: "Global Trainer Profile") {
-                CheatSwitchRow(
-                    title = "Enable Cheat Engine",
-                    subtitle = if (activeProfile.masterEnabled) "Live memory hooks active" else "Disabled",
-                    checked = activeProfile.masterEnabled,
-                    onCheckedChange = { updateActive(activeProfile.copy(masterEnabled = it)) }
-                )
-                WinPlayGroupDivider()
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().padding(12.dp)
-                ) {
-                    if (selectedGame != null) {
-                        WinPlayPlasmaButton(
-                            text = "Launch with Cheats",
-                            onClick = {
-                                if (!activeProfile.masterEnabled) updateActive(activeProfile.copy(masterEnabled = true))
-                                onLaunchWithCheats(selectedGame)
-                            },
-                            icon = Icons.Rounded.PlayArrow,
-                            style = PlasmaButtonStyle.GOLD,
-                            compact = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    WinPlayPlasmaButton(
-                        text = "Apply to All",
-                        onClick = { onApplyPresetToAllGames(activeProfile) },
-                        icon = Icons.Rounded.Sync,
-                        style = PlasmaButtonStyle.GHOST,
-                        compact = true,
-                        modifier = if (selectedGame == null) Modifier.fillMaxWidth() else Modifier
-                    )
-                }
-            }
-        }
-
-        // Core Cheats (Money, Unlimited Life, Unlimited Gold)
-        item {
-            WinPlayGroupedCard(title = "Core Cheats") {
-                CheatSwitchRow(
-                    title = "Money Cheat",
-                    subtitle = "Lock cash & currency to \$${activeProfile.moneyAmount}",
-                    checked = activeProfile.moneyCheat,
-                    onCheckedChange = { updateActive(activeProfile.copy(masterEnabled = true, moneyCheat = it)) }
-                )
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().padding(start = 13.dp, end = 13.dp, bottom = 12.dp)
-                ) {
-                    OutlinedTextField(
-                        value = customMoneyInput,
-                        onValueChange = { raw ->
-                            val digits = raw.filter { it.isDigit() }.take(9)
-                            customMoneyInput = digits
-                            digits.toLongOrNull()?.let { amt ->
-                                updateActive(activeProfile.copy(masterEnabled = true, moneyCheat = true, moneyAmount = amt))
-                            }
-                        },
-                        label = { Text("Custom Money Amount", fontSize = 11.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = WinPlayColors.StatusGold,
-                            unfocusedBorderColor = WinPlayColors.HairlineBorder,
-                            focusedContainerColor = WinPlayColors.AmoledBlack,
-                            unfocusedContainerColor = WinPlayColors.AmoledBlack
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(
-                            listOf(50_000L to "\$50K", 500_000L to "\$500K", 999_999L to "\$999K", 9_999_999L to "\$9.9M")
-                        ) { (amt, label) ->
-                            WinPlayFilterPill(
-                                label = label,
-                                selected = activeProfile.moneyAmount == amt,
-                                onClick = {
-                                    customMoneyInput = amt.toString()
-                                    updateActive(activeProfile.copy(masterEnabled = true, moneyCheat = true, moneyAmount = amt))
-                                },
-                                accentColor = WinPlayColors.StatusGold
-                            )
-                        }
-                    }
-                }
-                WinPlayGroupDivider()
-                CheatSwitchRow(
-                    title = "Unlimited Life (God Mode)",
-                    subtitle = "Blocks damage & refills HP, MP, TP & Energy continuously",
-                    checked = activeProfile.unlimitedLife,
-                    onCheckedChange = { updateActive(activeProfile.copy(masterEnabled = true, unlimitedLife = it)) }
-                )
-                WinPlayGroupDivider()
-                CheatSwitchRow(
-                    title = "Unlimited Gold",
-                    subtitle = "Locks gold & coins at 9,999,999 permanently",
-                    checked = activeProfile.unlimitedGold,
-                    onCheckedChange = { updateActive(activeProfile.copy(masterEnabled = true, unlimitedGold = it)) }
-                )
-            }
-        }
-
-        // Pro Combat & Engine Modifiers
-        item {
-            WinPlayGroupedCard(title = "Combat, Exploration & Speed") {
-                CheatSwitchRow("1-Hit Kill", "Player attacks deal 9,999,999 damage", activeProfile.oneHitKill) {
-                    updateActive(activeProfile.copy(masterEnabled = true, oneHitKill = it))
-                }
-                WinPlayGroupDivider()
-                CheatSwitchRow("No Random Encounters", "Disable random RPG map battles", activeProfile.noEncounters) {
-                    updateActive(activeProfile.copy(masterEnabled = true, noEncounters = it))
-                }
-                WinPlayGroupDivider()
-                CheatSwitchRow("Walk Through Walls (Noclip)", "Move freely through barriers & terrain", activeProfile.walkThroughWalls) {
-                    updateActive(activeProfile.copy(masterEnabled = true, walkThroughWalls = it))
-                }
-                WinPlayGroupDivider()
-                CheatSwitchRow("Ren'Py Dev Console & Force Skip", "Enable developer tools & skip unseen dialogue", activeProfile.renpyDevConsole) {
-                    updateActive(activeProfile.copy(masterEnabled = true, renpyDevConsole = it, renpyForceSkip = it))
-                }
-                WinPlayGroupDivider()
-                Column(modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Game Speedhack", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                        Text("${activeProfile.speedMultiplier.toInt()}x", color = WinPlayColors.StatusGold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(1.0f, 2.0f, 3.0f, 4.0f).forEach { spd ->
-                            WinPlayFilterPill("${spd.toInt()}x", activeProfile.speedMultiplier == spd, {
-                                updateActive(activeProfile.copy(masterEnabled = true, speedMultiplier = spd))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            WinPlayFilterPill("Rich", false, {
+                                update(profile.copy(masterEnabled = true, moneyCheat = true, moneyAmount = 9_999_999L, unlimitedGold = true))
                             }, WinPlayColors.StatusGold)
                         }
+                        item {
+                            WinPlayFilterPill("Immortal", false, {
+                                update(profile.copy(masterEnabled = true, unlimitedLife = true, oneHitKill = true))
+                            }, WinPlayColors.StatusGreen)
+                        }
+                        item {
+                            WinPlayFilterPill("Speedrun", false, {
+                                update(profile.copy(masterEnabled = true, speedMultiplier = 2.0f, noEncounters = true, walkThroughWalls = true))
+                            })
+                        }
+                        item {
+                            WinPlayFilterPill("Reset All", false, {
+                                update(WinPlayCheatProfile(stealthCornerOpacity = profile.stealthCornerOpacity, stealthCornerPosition = profile.stealthCornerPosition))
+                            }, WinPlayColors.StatusRed)
+                        }
+                    }
+                }
+
+                // 2x2 Interactive Tactical Cheat Tiles
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            TacticalCheatTile(
+                                icon = Icons.Rounded.MonetizationOn,
+                                title = "Money Cheat",
+                                statusText = if (profile.moneyCheat) "\$${formatCompactAmount(profile.moneyAmount)}" else "OFF",
+                                active = profile.moneyCheat,
+                                accent = WinPlayColors.StatusGold,
+                                onClick = { update(profile.copy(masterEnabled = true, moneyCheat = !profile.moneyCheat)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            TacticalCheatTile(
+                                icon = Icons.Rounded.Favorite,
+                                title = "Unlimited Life",
+                                statusText = if (profile.unlimitedLife) "GOD MODE" else "OFF",
+                                active = profile.unlimitedLife,
+                                accent = WinPlayColors.StatusGreen,
+                                onClick = { update(profile.copy(masterEnabled = true, unlimitedLife = !profile.unlimitedLife)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            TacticalCheatTile(
+                                icon = Icons.Rounded.AutoFixHigh,
+                                title = "Unlimited Gold",
+                                statusText = if (profile.unlimitedGold) "9.9M LOCK" else "OFF",
+                                active = profile.unlimitedGold,
+                                accent = WinPlayColors.StatusGold,
+                                onClick = { update(profile.copy(masterEnabled = true, unlimitedGold = !profile.unlimitedGold)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            val nextSpeed = when (profile.speedMultiplier.toInt()) {
+                                1 -> 2.0f
+                                2 -> 3.0f
+                                3 -> 4.0f
+                                else -> 1.0f
+                            }
+                            TacticalCheatTile(
+                                icon = Icons.Rounded.Speed,
+                                title = "Game Speed",
+                                statusText = "${profile.speedMultiplier.toInt()}x SPEED",
+                                active = profile.speedMultiplier > 1.0f,
+                                accent = WinPlayColors.AccentBlue,
+                                onClick = { update(profile.copy(masterEnabled = true, speedMultiplier = nextSpeed)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                // Expandable Money Amount Customizer
+                item {
+                    AnimatedVisibility(visible = profile.moneyCheat) {
+                        WinPlayGroupedCard(title = "Money Cheat Target Value") {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = customMoneyDraft,
+                                    onValueChange = { raw ->
+                                        val digits = raw.filter { it.isDigit() }.take(9)
+                                        customMoneyDraft = digits
+                                        digits.toLongOrNull()?.let { amt ->
+                                            update(profile.copy(masterEnabled = true, moneyCheat = true, moneyAmount = amt))
+                                        }
+                                    },
+                                    label = { Text("Exact Amount", fontSize = 11.sp) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = WinPlayColors.StatusGold,
+                                        unfocusedBorderColor = WinPlayColors.HairlineBorder,
+                                        focusedContainerColor = WinPlayColors.AmoledBlack,
+                                        unfocusedContainerColor = WinPlayColors.AmoledBlack
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    items(
+                                        listOf(50_000L to "\$50K", 500_000L to "\$500K", 999_999L to "\$999K", 9_999_999L to "\$9.9M")
+                                    ) { (amt, lbl) ->
+                                        WinPlayFilterPill(lbl, profile.moneyAmount == amt, {
+                                            customMoneyDraft = amt.toString()
+                                            update(profile.copy(masterEnabled = true, moneyCheat = true, moneyAmount = amt))
+                                        }, WinPlayColors.StatusGold)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        // In-Game Stealth Transparent Corner Button Config
-        item {
-            WinPlayGroupedCard(title = "In-Game Stealth Cheat Button") {
-                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("Corner Button Opacity", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                        Text("${(activeProfile.stealthCornerOpacity * 100).roundToInt()}%", color = WinPlayColors.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp)
+            1 -> {
+                // 2x2 Tactical Modifiers Grid
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            TacticalCheatTile(
+                                icon = Icons.Rounded.FlashOn,
+                                title = "1-Hit Kill",
+                                statusText = if (profile.oneHitKill) "9.9M DMG" else "OFF",
+                                active = profile.oneHitKill,
+                                accent = WinPlayColors.StatusRed,
+                                onClick = { update(profile.copy(masterEnabled = true, oneHitKill = !profile.oneHitKill)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            TacticalCheatTile(
+                                icon = Icons.Rounded.VisibilityOff,
+                                title = "No Encounters",
+                                statusText = if (profile.noEncounters) "PEACEFUL" else "OFF",
+                                active = profile.noEncounters,
+                                accent = WinPlayColors.AccentBlue,
+                                onClick = { update(profile.copy(masterEnabled = true, noEncounters = !profile.noEncounters)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                            TacticalCheatTile(
+                                icon = Icons.Rounded.Shield,
+                                title = "Walk Thru Walls",
+                                statusText = if (profile.walkThroughWalls) "NOCLIP ON" else "OFF",
+                                active = profile.walkThroughWalls,
+                                accent = WinPlayColors.AccentViolet,
+                                onClick = { update(profile.copy(masterEnabled = true, walkThroughWalls = !profile.walkThroughWalls)) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            TacticalCheatTile(
+                                icon = Icons.Rounded.Code,
+                                title = "Ren'Py Console",
+                                statusText = if (profile.renpyDevConsole) "DEV + SKIP" else "OFF",
+                                active = profile.renpyDevConsole,
+                                accent = WinPlayColors.StatusGold,
+                                onClick = {
+                                    val next = !profile.renpyDevConsole
+                                    update(profile.copy(masterEnabled = true, renpyDevConsole = next, renpyForceSkip = next))
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
-                    Text(
-                        "Keep low (10%–20%) so the cheat trigger stays almost invisible in the corner during gameplay.",
-                        color = WinPlayColors.TextSecondary,
-                        fontSize = 11.sp
-                    )
-                    Slider(
-                        value = activeProfile.stealthCornerOpacity,
-                        onValueChange = { updateActive(activeProfile.copy(stealthCornerOpacity = it)) },
-                        valueRange = 0.06f..0.85f,
-                        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = WinPlayColors.StatusGold)
-                    )
-                    Text("Corner Placement", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(
-                            listOf(
-                                "TOP_RIGHT" to "Top-Right",
-                                "TOP_LEFT" to "Top-Left",
-                                "BOTTOM_RIGHT" to "Bottom-Right",
-                                "BOTTOM_LEFT" to "Bottom-Left"
+                }
+            }
+
+            2 -> {
+                // Interactive Live Mini-Screen Corner & Transparency Preview!
+                item {
+                    WinPlayGroupedCard(title = "Interactive Stealth Corner Preview") {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Text(
+                                "Tap any corner inside the preview screen below to place your hidden in-game cheat button.",
+                                color = WinPlayColors.TextSecondary,
+                                fontSize = 11.5.sp
                             )
-                        ) { (id, label) ->
-                            WinPlayFilterPill(
-                                label = label,
-                                selected = activeProfile.stealthCornerPosition == id,
-                                onClick = { updateActive(activeProfile.copy(stealthCornerPosition = id)) }
-                            )
+
+                            // Live 16:9 Mini Game Screen Preview
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(WinPlayColors.AmoledBlack)
+                                    .border(1.dp, WinPlayColors.HairlineStrong, RoundedCornerShape(12.dp))
+                            ) {
+                                Text(
+                                    text = "GAME VIEWPORT",
+                                    color = WinPlayColors.TextMuted,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.align(Alignment.Center)
+                                )
+
+                                val corners = listOf(
+                                    "TOP_LEFT" to Alignment.TopStart,
+                                    "TOP_RIGHT" to Alignment.TopEnd,
+                                    "BOTTOM_LEFT" to Alignment.BottomStart,
+                                    "BOTTOM_RIGHT" to Alignment.BottomEnd
+                                )
+                                corners.forEach { (id, align) ->
+                                    val isSelected = profile.stealthCornerPosition.equals(id, true)
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .align(align)
+                                            .padding(10.dp)
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isSelected) Color.Black else WinPlayColors.SurfaceLow)
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (isSelected) WinPlayColors.StatusGold else WinPlayColors.HairlineBorder,
+                                                shape = CircleShape
+                                            )
+                                            .alpha(if (isSelected) profile.stealthCornerOpacity.coerceIn(0.08f, 1f) else 0.35f)
+                                            .clickable { update(profile.copy(stealthCornerPosition = id)) }
+                                    ) {
+                                        if (isSelected) {
+                                            Icon(Icons.Rounded.Bolt, contentDescription = id, tint = WinPlayColors.StatusGold, modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Transparency", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                    Text("${(profile.stealthCornerOpacity * 100).roundToInt()}%", color = WinPlayColors.StatusGold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                                }
+                                Slider(
+                                    value = profile.stealthCornerOpacity,
+                                    onValueChange = { update(profile.copy(stealthCornerOpacity = it)) },
+                                    valueRange = 0.06f..0.85f,
+                                    colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = WinPlayColors.StatusGold)
+                                )
+                            }
                         }
                     }
                 }
@@ -282,16 +484,64 @@ fun CheatEngineScreen(
 }
 
 @Composable
-private fun CheatSwitchRow(title: String, subtitle: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)
+private fun TacticalCheatTile(
+    icon: ImageVector,
+    title: String,
+    statusText: String,
+    active: Boolean,
+    accent: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val border by animateColorAsState(
+        targetValue = if (active) accent.copy(alpha = 0.75f) else WinPlayColors.HairlineBorder,
+        animationSpec = tween(180),
+        label = "tile_border"
+    )
+    val bg by animateColorAsState(
+        targetValue = if (active) accent.copy(alpha = 0.08f) else WinPlayColors.SurfaceLow,
+        animationSpec = tween(180),
+        label = "tile_bg"
+    )
+
+    Column(
+        verticalArrangement = Arrangement.SpaceBetween,
+        modifier = modifier
+            .height(106.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .border(1.dp, border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(14.dp)
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-            Text(title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 13.sp)
-            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(icon, contentDescription = null, tint = if (active) accent else WinPlayColors.TextSecondary, modifier = Modifier.size(20.dp))
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (active) accent else WinPlayColors.HairlineStrong)
+            )
         }
-        WinPlayToggle(checked = checked, onCheckedChange = onCheckedChange, activeColor = WinPlayColors.StatusGold)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = statusText,
+                color = if (active) accent else WinPlayColors.TextMuted,
+                fontSize = 10.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
     }
+}
+
+private fun formatCompactAmount(v: Long): String = when {
+    v >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", v / 1_000_000.0)
+    v >= 1_000L -> "${v / 1_000L}K"
+    else -> v.toString()
 }

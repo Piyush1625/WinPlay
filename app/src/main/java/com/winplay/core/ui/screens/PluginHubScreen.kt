@@ -59,9 +59,8 @@ import com.winplay.core.ui.theme.formatSpeed
 import com.winplay.sdk.WinPlayPluginCatalogEntry
 
 /**
- * Pure Black AMOLED Engine & Plugin Hub.
- * Explicitly displays BOTH Built-In Core Engines (RPG Maker MV, RPG Maker MZ, HTML5, Flash)
- * AND Direct In-App Downloadable Packs/APKs (Ren'Py 8.3/8.6/7.8, mkxp-z, EasyRPG, Ruffle, Godot 4/3).
+ * Cleanly Separated Pure Black AMOLED Engines & Plugins Hub.
+ * 3 focused tabs (`Ren'Py & Packs` | `RPGM & Native` | `Built-In Core`) — zero vertical clutter.
  */
 @Composable
 fun PluginHubScreen(
@@ -79,91 +78,91 @@ fun PluginHubScreen(
 
     val filtered = remember(items, segIndex) {
         when (segIndex) {
-            1 -> items.filter { it.entry.engineId.startsWith("renpy") || it.entry.packageType == "RUNTIME_PACK" }
-            2 -> items.filter { it.entry.engineId in setOf("mkxp_z", "easyrpg", "godot_4", "godot_3") }
-            3 -> items.filter { it.status != PluginInstallStatus.NOT_INSTALLED }
-            else -> items
+            0 -> items.filter { it.entry.packageType == "RUNTIME_PACK" || it.entry.engineId.startsWith("renpy") }
+            1 -> items.filter { it.entry.packageType != "RUNTIME_PACK" && !it.entry.engineId.startsWith("renpy") }
+            else -> emptyList()
         }
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 112.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
         item {
             WinPlaySectionHeader(
-                eyebrow = "${installedPlugins.size + 4} engines ready • ${if (hubOnline) "Synced" else "Direct catalog"}",
-                title = "Engines & Plugins",
+                eyebrow = "${installedPlugins.size + 4} ready • ${if (hubOnline) "Synced" else "Direct catalog"}",
+                title = "Engines",
                 trailing = {
                     IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
             )
             if (loading) {
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 WinPlayAnimatedProgressBar(progress = 0.55f, accent = WinPlayColors.AccentWhite)
             }
         }
 
-        // Built-In Engines Section (Clearly shows RPG Maker MV, RPG Maker MZ, HTML5 & Flash!)
-        item {
-            WinPlayGroupedCard(title = "Built-In Core Engines (Pre-Installed & Active)") {
-                BuiltInEngineRow("RPG Maker MZ", "rmmz_core.js • Sync nw.js/fs + Live Cheats")
-                WinPlayGroupDivider()
-                BuiltInEngineRow("RPG Maker MV", "www/ & root layout • Sync nw.js/fs + Live Cheats")
-                WinPlayGroupDivider()
-                BuiltInEngineRow("HTML5 / Twine / Tyrano / Unity WebGL", "COOP/COEP + Brotli/Gzip + Live Cheats")
-                WinPlayGroupDivider()
-                BuiltInEngineRow("Adobe Flash (.swf)", "Built-in player + optional offline Ruffle pack below")
-            }
-        }
-
-        // Structured Segmented Filter
         item {
             WinPlaySegmentedBar(
-                options = listOf("All", "Ren'Py", "RPGM / Native", "Installed"),
+                options = listOf("Ren'Py & Packs", "RPGM & Native", "Built-In"),
                 selectedIndex = segIndex,
                 onSelect = { segIndex = it }
             )
         }
 
-        items(filtered, key = { it.entry.id }) { item ->
-            AmoledPluginCard(
-                item = item,
-                downloadState = downloadState,
-                onDownload = { onDownloadPlugin(item.entry) },
-                onCancel = onCancelDownload,
-                onUninstall = { onUninstallRuntimePack(item.entry.engineId, item.entry.displayName) }
-            )
+        if (segIndex == 2) {
+            item {
+                WinPlayGroupedCard(title = "Pre-Installed Built-In Engines") {
+                    BuiltInCoreRow("RPG Maker MZ", "rmmz_core.js • Sync nw.js/fs + Live Cheats")
+                    WinPlayGroupDivider()
+                    BuiltInCoreRow("RPG Maker MV", "www/ & root layout • Sync nw.js/fs + Live Cheats")
+                    WinPlayGroupDivider()
+                    BuiltInCoreRow("HTML5 / Twine / Tyrano / Unity WebGL", "COOP/COEP + Brotli/Gzip + Live Cheats")
+                    WinPlayGroupDivider()
+                    BuiltInCoreRow("Adobe Flash (.swf)", "Built-in player + offline Ruffle pack support")
+                }
+            }
+        } else {
+            items(filtered, key = { it.entry.id }) { item ->
+                SeparatedPluginCard(
+                    item = item,
+                    downloadState = downloadState,
+                    onDownload = { onDownloadPlugin(item.entry) },
+                    onCancel = onCancelDownload,
+                    onUninstall = { onUninstallRuntimePack(item.entry.engineId, item.entry.displayName) }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun BuiltInEngineRow(name: String, subtitle: String) {
+private fun BuiltInCoreRow(name: String, subtitle: String) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(name, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 11.5.sp)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(14.dp))
-            Spacer(Modifier.width(4.dp))
-            Text("Built-In", color = WinPlayColors.StatusGreen, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.width(5.dp))
+            Text("Active", color = WinPlayColors.StatusGreen, fontSize = 11.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
 
 @Composable
-private fun AmoledPluginCard(
+private fun SeparatedPluginCard(
     item: PluginHubItem,
     downloadState: PluginDownloadState,
     onDownload: () -> Unit,
@@ -180,7 +179,7 @@ private fun AmoledPluginCard(
         !isDownloadingThis && !isExtractingThis
 
     WinPlayGlassCard(cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -188,7 +187,7 @@ private fun AmoledPluginCard(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(entry.displayName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(3.dp))
                     Text(
                         text = "${if (isRuntimePack) "In-App Pack" else "Native APK"} • v${entry.versionName} • ${formatByteSize(entry.sizeBytes)}",
                         color = WinPlayColors.TextSecondary,
@@ -229,13 +228,9 @@ private fun AmoledPluginCard(
             Text(entry.description, color = WinPlayColors.TextSecondary, fontSize = 12.sp)
 
             if (isDownloadingThis && dlState != null) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     WinPlayAnimatedProgressBar(progress = dlState.progress, accent = WinPlayColors.AccentWhite)
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = "${formatByteSize(dlState.downloadedBytes)} / ${formatByteSize(dlState.totalBytes)} • ${formatSpeed(dlState.speedBytesPerSec)}",
                             color = WinPlayColors.TextPrimary,
@@ -254,15 +249,7 @@ private fun AmoledPluginCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     when (item.status) {
                         PluginInstallStatus.INSTALLED -> {
-                            WinPlayPlasmaButton(
-                                text = "Reinstall",
-                                onClick = onDownload,
-                                icon = Icons.Rounded.Refresh,
-                                style = PlasmaButtonStyle.GHOST,
-                                enabled = !anotherBusy,
-                                compact = true,
-                                modifier = Modifier.weight(1f)
-                            )
+                            WinPlayPlasmaButton("Reinstall", onDownload, Modifier.weight(1f), Icons.Rounded.Refresh, PlasmaButtonStyle.GHOST, !anotherBusy, compact = true)
                             if (isRuntimePack) {
                                 WinPlayPlasmaButton("Remove", onUninstall, icon = Icons.Rounded.Delete, style = PlasmaButtonStyle.DANGER, compact = true)
                             }

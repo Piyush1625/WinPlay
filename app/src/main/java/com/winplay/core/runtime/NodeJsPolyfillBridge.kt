@@ -226,9 +226,10 @@ class NodeJsPolyfillBridge(
          */
         fun buildInjectedShimJs(
             perfProfile: WinPlayPerformanceProfile,
-            initialCheats: WinPlayCheatProfile = WinPlayCheatProfile()
+            initialCheats: WinPlayCheatProfile = WinPlayCheatProfile(),
+            injectNodeNwPolyfill: Boolean = true
         ): String {
-            val enableNw = perfProfile.enableNwJsPolyfill
+            val enableNw = perfProfile.enableNwJsPolyfill && injectNodeNwPolyfill
             val forceCanvas2d = perfProfile.rendererBackend == "CANVAS_2D"
             val initialCheatJson = WinPlayJson.encodeToString(WinPlayCheatProfile.serializer(), initialCheats)
             return """

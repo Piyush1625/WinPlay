@@ -36,6 +36,7 @@ class LocalGameServer(
     private val isFlashSwf: Boolean,
     private val perfProfile: WinPlayPerformanceProfile,
     private val initialCheatProfile: WinPlayCheatProfile = WinPlayCheatProfile(),
+    private val injectNodeNwPolyfill: Boolean = false,
     private val runtimePackDir: File? = null,
     private val renpyGameZip: File? = null
 ) {
@@ -61,7 +62,14 @@ class LocalGameServer(
     fun start(): String {
         if (server != null) return launchUrl
         boundPort = ServerSocket(0).use { it.localPort }
-        val shimJs = NodeJsPolyfillBridge.buildInjectedShimJs(perfProfile, initialCheatProfile)
+        // CRITICAL: Never inject Node.js `process`/`require` polyfills into Emscripten WASM runtimes (Ren'Py, Ruffle, Unity WebGL),
+        // otherwise Emscripten detects ENVIRONMENT_IS_NODE=true and crashes with `__dirname is not defined` / `ENOENT: renpy.data`!
+        val shouldInjectNode = injectNodeNwPolyfill && !isRenPyWasmMode && !isFlashSwf
+        val shimJs = NodeJsPolyfillBridge.buildInjectedShimJs(
+            perfProfile = perfProfile,
+            initialCheats = initialCheatProfile,
+            injectNodeNwPolyfill = shouldInjectNode
+        )
         val normalizedEntry = entryRelativePath.trimStart('/').lowercase()
 
         val engine = embeddedServer(CIO, port = boundPort, host = "127.0.0.1") {

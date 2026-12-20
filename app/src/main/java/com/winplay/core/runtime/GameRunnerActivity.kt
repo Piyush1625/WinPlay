@@ -33,6 +33,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
@@ -66,6 +68,7 @@ import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MonetizationOn
+import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Tune
@@ -87,8 +90,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -96,6 +103,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import coil.compose.AsyncImage
 import com.winplay.core.WinPlayApp
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.scanner.EngineType
@@ -108,6 +116,7 @@ import com.winplay.core.ui.components.WinPlayGlassCard
 import com.winplay.core.ui.components.WinPlayGroupDivider
 import com.winplay.core.ui.components.WinPlayGroupedCard
 import com.winplay.core.ui.components.WinPlayPlasmaButton
+import com.winplay.core.ui.components.WinPlayProceduralCover
 import com.winplay.core.ui.components.WinPlayToggle
 import com.winplay.core.ui.theme.WinPlayColors
 import com.winplay.core.ui.theme.WinPlayTheme
@@ -181,9 +190,12 @@ class GameRunnerActivity : ComponentActivity() {
                 val gameSnapshot = activeGame
                 if (gameSnapshot == null || (launchUrlState.value == null && loadErrorState.value == null)) {
                     AmoledBootSplash(
-                        title = gameSnapshot?.title ?: "WinPlay",
+                        game = gameSnapshot,
                         status = bootStatusState.value,
-                        progress = bootProgressState.floatValue
+                        progress = bootProgressState.floatValue,
+                        activeModCount = activeModCountState.intValue,
+                        cheatsArmed = cheatProfileState.value.masterEnabled,
+                        onCancel = { finish() }
                     )
                 } else {
                     GameRunnerHostScreen(
@@ -366,12 +378,14 @@ class GameRunnerActivity : ComponentActivity() {
             bootProgressState.floatValue = 0.94f
             bootStatusState.value = "Starting embedded local server..."
 
+            val isRpgMakerWeb = engineType == EngineType.RPG_MAKER_MV || engineType == EngineType.RPG_MAKER_MZ
             val server = LocalGameServer(
                 vfs = vfs,
                 entryRelativePath = serverEntry,
                 isFlashSwf = engineType == EngineType.FLASH_SWF,
                 perfProfile = perf,
                 initialCheatProfile = effectiveCheat,
+                injectNodeNwPolyfill = isRpgMakerWeb,
                 runtimePackDir = runtimePackDir,
                 renpyGameZip = renpyZip
             )
@@ -536,25 +550,173 @@ class GameRunnerActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AmoledBootSplash(title: String, status: String, progress: Float) {
+private fun AmoledBootSplash(
+    game: GameEntity?,
+    status: String,
+    progress: Float,
+    activeModCount: Int,
+    cheatsArmed: Boolean,
+    onCancel: () -> Unit
+) {
+    val engine = remember(game?.engineTypeId) { game?.let { EngineType.byId(it.engineTypeId) } }
+    val pct = (progress * 100f).toInt().coerceIn(0, 100)
+    val stage1Done = progress >= 0.24f
+    val stage2Done = progress >= 0.90f
+    val stage3Done = progress >= 0.99f
+
     Box(
-        contentAlignment = Alignment.Center,
         modifier = Modifier
             .fillMaxSize()
             .background(WinPlayColors.AmoledBlack)
             .padding(24.dp)
     ) {
-        WinPlayGlassCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth(0.75f)) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth().padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+        // Subtle top-right Cancel exit
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(WinPlayColors.SurfaceLow)
+                .border(1.dp, WinPlayColors.HairlineBorder, CircleShape)
+                .clickable(onClick = onCancel)
+        ) {
+            Icon(Icons.Rounded.Close, contentDescription = "Cancel Launch", tint = WinPlayColors.TextSecondary, modifier = Modifier.size(16.dp))
+        }
+
+        // Structured Horizontal Console Launch Card
+        WinPlayGlassCard(
+            cornerRadius = 18.dp,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.86f)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                modifier = Modifier.fillMaxWidth().padding(20.dp)
             ) {
-                Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text(status, color = WinPlayColors.TextSecondary, fontSize = 11.5.sp)
-                WinPlayAnimatedProgressBar(progress = progress, accent = WinPlayColors.AccentWhite)
+                // Left: Cover Art Inside Circular Progress Ring
+                Box(contentAlignment = Alignment.Center, modifier = Modifier.size(92.dp)) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        drawArc(
+                            color = WinPlayColors.HairlineBorder,
+                            startAngle = -90f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = Color.White,
+                            startAngle = -90f,
+                            sweepAngle = 360f * progress.coerceIn(0.04f, 1f),
+                            useCenter = false,
+                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, WinPlayColors.HairlineBorder, CircleShape)
+                    ) {
+                        val cover = game?.coverPath?.let { File(it) }?.takeIf { it.isFile }
+                        if (cover != null) {
+                            AsyncImage(model = cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        } else {
+                            WinPlayProceduralCover(
+                                title = game?.title ?: "WP",
+                                engineBadge = engine?.shortBadge ?: "CORE",
+                                accent = Color(engine?.accentHex ?: 0xFF3B82F6),
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                }
+
+                // Right: Structured Launch Pipeline
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = game?.title ?: "Preparing Engine",
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "$pct%",
+                            color = Color.White,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BootMetaChip(engine?.shortBadge ?: "ENGINE", WinPlayColors.TextPrimary)
+                        if (activeModCount > 0) BootMetaChip("$activeModCount MODS", WinPlayColors.AccentBlue)
+                        if (cheatsArmed) BootMetaChip("TRAINER ARMED", WinPlayColors.StatusGold)
+                    }
+
+                    WinPlayAnimatedProgressBar(progress = progress, accent = WinPlayColors.AccentWhite)
+
+                    // 3-Stage Live Pipeline Checklist
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        BootStageRow("Storage & mod layers indexed", stage1Done, !stage1Done)
+                        BootStageRow(status, stage2Done, stage1Done && !stage2Done)
+                        BootStageRow("Start embedded local engine", stage3Done, stage2Done && !stage3Done)
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun BootMetaChip(text: String, tint: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(WinPlayColors.SurfaceMid)
+            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(6.dp))
+            .padding(horizontal = 7.dp, vertical = 2.dp)
+    ) {
+        Text(text, color = tint, fontSize = 9.5.sp, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
+private fun BootStageRow(label: String, done: Boolean, active: Boolean) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(
+            imageVector = if (done) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+            contentDescription = null,
+            tint = when {
+                done -> WinPlayColors.StatusGreen
+                active -> Color.White
+                else -> WinPlayColors.TextMuted
+            },
+            modifier = Modifier.size(12.dp)
+        )
+        Text(
+            text = label,
+            color = when {
+                done -> WinPlayColors.TextSecondary
+                active -> Color.White
+                else -> WinPlayColors.TextMuted
+            },
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

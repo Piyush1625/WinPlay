@@ -236,15 +236,26 @@ class RuntimeAndFeaturesTest {
         assertTrue(packed.isSuccess)
         assertTrue(packed.getOrThrow().length() > 0L)
 
-        val shim = NodeJsPolyfillBridge.buildInjectedShimJs(
-            WinPlayPerformanceProfile(),
-            WinPlayCheatProfile(masterEnabled = true, moneyCheat = true, unlimitedLife = true, unlimitedGold = true)
+        val rpgShim = NodeJsPolyfillBridge.buildInjectedShimJs(
+            WinPlayPerformanceProfile(enableNwJsPolyfill = true),
+            WinPlayCheatProfile(masterEnabled = true, moneyCheat = true, unlimitedLife = true, unlimitedGold = true),
+            injectNodeNwPolyfill = true
         )
-        assertTrue(shim.contains("__winplayUpdateCheats"))
-        assertTrue(shim.contains("__winplayTriggerCheatAction"))
-        assertTrue(shim.contains("unlimitedLife"))
-        assertTrue(shim.contains("unlimitedGold"))
-        assertTrue(shim.contains("renpy_exec"))
+        assertTrue(rpgShim.contains("if (!true || !nativeFs) return;"))
+        assertTrue(rpgShim.contains("__winplayUpdateCheats"))
+        assertTrue(rpgShim.contains("unlimitedLife"))
+        assertTrue(rpgShim.contains("unlimitedGold"))
+
+        // Regression test: Ren'Py Emscripten WASM must NEVER receive Node.js process/require polyfill
+        // (prevents `ReferenceError: __dirname is not defined` & `ENOENT: renpy.data`)
+        val renpyShim = NodeJsPolyfillBridge.buildInjectedShimJs(
+            WinPlayPerformanceProfile(enableNwJsPolyfill = true),
+            WinPlayCheatProfile(masterEnabled = true, unlimitedLife = true),
+            injectNodeNwPolyfill = false
+        )
+        assertTrue(renpyShim.contains("if (!false || !nativeFs) return;"))
+        assertTrue(renpyShim.contains("__winplayUpdateCheats"))
+        assertTrue(renpyShim.contains("renpy_exec"))
     }
 
     @Test
