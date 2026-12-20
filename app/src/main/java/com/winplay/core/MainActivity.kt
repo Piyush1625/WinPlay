@@ -135,6 +135,16 @@ class MainActivity : ComponentActivity() {
         pendingDiagnosticGame = null
     }
 
+    private val openEnginesHubSignalState = mutableIntStateOf(0)
+
+    private val gameRunnerLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == GameRunnerActivity.RESULT_OPEN_ENGINES_HUB) {
+            openEnginesHubSignalState.intValue += 1
+        }
+    }
+
     private val pluginSessionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -161,6 +171,7 @@ class MainActivity : ComponentActivity() {
                     hasAllFilesAccess = hasAllFilesAccessState.value,
                     gamepadTabTick = gamepadTabDeltaState.intValue,
                     gamepadTabDir = gamepadTabDeltaDirection.intValue,
+                    openEnginesHubTick = openEnginesHubSignalState.intValue,
                     onRequestAllFilesAccess = { requestAllFilesAccess() },
                     onPickSingleGameFolder = {
                         pendingFolderMode = FolderPickMode.SINGLE_GAME
@@ -204,6 +215,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onLaunchGame = { game, openEditor, openCheats ->
                         launchGame(game, openEditor, openCheats)
+                    },
+                    onLaunchSandboxDemo = {
+                        gameRunnerLauncher.launch(GameRunnerActivity.createSandboxIntent(this))
                     },
                     onInstallApk = { apkFile ->
                         runCatching {
@@ -251,6 +265,17 @@ class MainActivity : ComponentActivity() {
         val engine = EngineType.byId(game.engineTypeId)
         val settings = viewModel.settings.value
 
+        // For Ren'Py 8/7: prefer installed Native ARM64 APK (~2s instant boot!) unless user explicitly opens cheats/editor in-app
+        if ((engine == EngineType.RENPY_8 || engine == EngineType.RENPY_7) && !openLayoutEditor && !openCheatsDrawer) {
+            val nativeApk = viewModel.installedPlugins.value.firstOrNull {
+                !it.isInAppRuntimePack && it.engineId == engine.pluginEngineId
+            }
+            if (nativeApk != null) {
+                launchPluginOrCompanion(game, nativeApk)
+                return
+            }
+        }
+
         if (viewModel.canLaunchInAppEngine(game)) {
             if (engine == EngineType.FLASH_SWF && settings.preferExternalFlashPlugin && !openLayoutEditor && !openCheatsDrawer) {
                 val extFlash = viewModel.findInstalledPluginFor(game)
@@ -262,7 +287,7 @@ class MainActivity : ComponentActivity() {
             if (settings.autoBackupSavesOnLaunch && !openLayoutEditor) {
                 viewModel.createSaveSnapshot(game, "Auto-Backup Before Play")
             }
-            startActivity(GameRunnerActivity.createIntent(this, game.id, openLayoutEditor, openCheatsDrawer))
+            gameRunnerLauncher.launch(GameRunnerActivity.createIntent(this, game.id, openLayoutEditor, openCheatsDrawer))
             return
         }
 
@@ -327,6 +352,7 @@ private fun AmoledConsoleRootShell(
     hasAllFilesAccess: Boolean,
     gamepadTabTick: Int,
     gamepadTabDir: Int,
+    openEnginesHubTick: Int,
     onRequestAllFilesAccess: () -> Unit,
     onPickSingleGameFolder: () -> Unit,
     onPickLibraryParentFolder: () -> Unit,
@@ -339,6 +365,7 @@ private fun AmoledConsoleRootShell(
     onPickExportSnapshot: (SaveSnapshotEntity) -> Unit,
     onPickExportDiagnostics: (GameEntity?) -> Unit,
     onLaunchGame: (GameEntity, Boolean, Boolean) -> Unit,
+    onLaunchSandboxDemo: () -> Unit,
     onInstallApk: (java.io.File) -> Unit
 ) {
     val games by viewModel.games.collectAsState()
@@ -369,6 +396,13 @@ private fun AmoledConsoleRootShell(
     LaunchedEffect(gamepadTabTick) {
         if (gamepadTabTick > 0 && selectedGameId == null) {
             currentTab = (currentTab + gamepadTabDir + 5) % 5
+        }
+    }
+
+    LaunchedEffect(openEnginesHubTick) {
+        if (openEnginesHubTick > 0) {
+            selectedGameId = null
+            currentTab = 1
         }
     }
 
@@ -503,7 +537,8 @@ private fun AmoledConsoleRootShell(
                         onPlayWithCheats = { g -> onLaunchGame(g, false, true) },
                         onToggleFavorite = viewModel::toggleFavorite,
                         onOpenEnginesTab = { currentTab = 1 },
-                        onOpenCheatsTab = { currentTab = 2 }
+                        onOpenCheatsTab = { currentTab = 2 },
+                        onLaunchSandboxDemo = onLaunchSandboxDemo
                     )
                     1 -> PluginHubScreen(
                         items = hubItems,

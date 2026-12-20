@@ -215,9 +215,10 @@ class GameRunnerActivity : ComponentActivity() {
         })
 
         val gameId = intent.getStringExtra(EXTRA_GAME_ID)
+        val playSandbox = intent.getBooleanExtra(EXTRA_PLAY_SANDBOX, false)
         val openEditorImmediately = intent.getBooleanExtra(EXTRA_OPEN_LAYOUT_EDITOR, false)
         val openCheatsImmediately = intent.getBooleanExtra(EXTRA_OPEN_CHEATS_DRAWER, false)
-        if (gameId.isNullOrBlank()) {
+        if (!playSandbox && gameId.isNullOrBlank()) {
             finish()
             return
         }
@@ -387,10 +388,13 @@ class GameRunnerActivity : ComponentActivity() {
                         onCaptureScreenshot = { captureGameScreenshot(gameSnapshot.title) },
                         onToggleSoftKeyboard = { toggleSoftKeyboard() },
                         onCopyLogs = {
-                            val text = consoleLogs.joinToString("\n") { "[${it.level}] ${it.message}" }
+                            val text = buildString {
+                                (rendererCrashedState.value ?: loadErrorState.value)?.let { appendLine(it) }
+                                consoleLogs.forEach { appendLine("[${it.level}] ${it.message}") }
+                            }.trim()
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            cm.setPrimaryClip(ClipData.newPlainText("WinPlay Console Log", text))
-                            Toast.makeText(this@GameRunnerActivity, "Copied ${consoleLogs.size} lines", Toast.LENGTH_SHORT).show()
+                            cm.setPrimaryClip(ClipData.newPlainText("WinPlay Error Log", text))
+                            Toast.makeText(this@GameRunnerActivity, "Copied error & traceback", Toast.LENGTH_SHORT).show()
                         },
                         onReload = {
                             rendererCrashedState.value = null
@@ -406,10 +410,71 @@ class GameRunnerActivity : ComponentActivity() {
             }
         }
 
-        // Launch game pipeline
+        // Launch game pipeline (or instant 0.2s built-in interactive sandbox!)
         lifecycleScope.launch {
-            bootGameSession(app, gameId)
+            if (playSandbox) {
+                bootBuiltinSandbox(app)
+            } else {
+                bootGameSession(app, gameId!!)
+            }
         }
+    }
+
+    private suspend fun bootBuiltinSandbox(app: WinPlayApp) {
+        val sandboxDir = File(cacheDir, "winplay_sandbox").apply { mkdirs() }
+        val demoGame = GameEntity(
+            id = SANDBOX_GAME_ID,
+            title = "WinPlay Live Engine Sandbox",
+            engineTypeId = EngineType.HTML5_WEB.id,
+            engineVersion = "Core v3.2",
+            rootPath = sandboxDir.absolutePath,
+            treeUri = "",
+            entryRelativePath = "index.html",
+            saveDirPath = File(sandboxDir, "saves").apply { mkdirs() }.absolutePath
+        )
+        activeGameState.value = demoGame
+        val appSettings = app.settingsStore.settings.first()
+        val perf = WinPlayPerformanceProfile(
+            showFpsHud = appSettings.defaultShowFpsHud,
+            showExtendedTelemetry = appSettings.showExtendedTelemetry,
+            targetFpsCap = appSettings.defaultFpsCap
+        )
+        perfProfileState.value = perf
+        touchLayoutState.value = WinPlayTouchLayout.defaultLayout()
+        gamepadProfileState.value = WinPlayGamepadProfile.defaultRpgMaker()
+        cheatProfileState.value = appSettings.globalCheatProfile
+        gamepadProcessor = GamepadEventProcessor(gamepadProfileState.value)
+        applyOrientation("LANDSCAPE")
+        bootModeTagState.value = "INSTANT SANDBOX • 0.2s BOOT"
+        bootProgressState.floatValue = 0.65f
+        bootStatusState.value = "Launching interactive WinPlay sandbox..."
+
+        val vfs = ModOverlayVfs(baseDir = sandboxDir)
+        currentBridge = NodeJsPolyfillBridge(
+            vfs = vfs,
+            gameRootDir = sandboxDir,
+            saveDir = File(demoGame.saveDirPath),
+            onConsoleLog = { e -> runOnUiThread { if (consoleLogs.size > 200) consoleLogs.removeAt(0); consoleLogs.add(e) } },
+            onFpsUpdate = { f -> runOnUiThread { liveFps.intValue = f } },
+            onRpgStateSnapshot = { s -> runOnUiThread { rpgState.value = s } },
+            onEngineReady = { runOnUiThread { bootProgressState.floatValue = 1f; engineReadyState.value = true } },
+            onMemoryScanResults = { hits -> runOnUiThread { memoryScanHits.clear(); memoryScanHits.addAll(hits) } }
+        )
+        teardownActiveSession()
+        val server = LocalGameServer(
+            vfs = vfs,
+            entryRelativePath = "index.html",
+            isFlashSwf = false,
+            isBuiltinSandbox = true,
+            perfProfile = perf,
+            initialCheatProfile = cheatProfileState.value,
+            injectNodeNwPolyfill = false,
+            preferredPort = 0
+        )
+        val url = withContext(Dispatchers.IO) { runCatching { server.start() }.getOrNull() }
+        localServer = server
+        webViewReloadNonce.intValue += 1
+        launchUrlState.value = url
     }
 
     private suspend fun bootGameSession(
@@ -680,6 +745,22 @@ class GameRunnerActivity : ComponentActivity() {
     }
 
     private fun executeAiRepairAction(app: WinPlayApp, diagnosis: AiDiagnosis) {
+        if (diagnosis.action == AiRepairAction.INSTALL_RENPY_PACK) {
+            setResult(RESULT_OPEN_ENGINES_HUB)
+            finish()
+            return
+        }
+        if (diagnosis.action == AiRepairAction.REQUEST_STORAGE_ACCESS) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val permIntent = Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = android.net.Uri.parse("package:$packageName")
+                }
+                runCatching { startActivity(permIntent) }.onFailure {
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            }
+            return
+        }
         val game = activeGameState.value ?: return
         val updatedPerf = WinPlaySelfHealer.applyRepairToProfile(perfProfileState.value, diagnosis.action)
         val forceRebuild = diagnosis.action == AiRepairAction.REBUILD_RENPY_PACK_WITH_MAINPY ||
@@ -880,7 +961,7 @@ class GameRunnerActivity : ComponentActivity() {
     override fun onDestroy() {
         val game = activeGameState.value
         val elapsed = (System.currentTimeMillis() - sessionStartMs).coerceAtLeast(0L)
-        if (game != null && elapsed > 1000L) {
+        if (game != null && game.id != SANDBOX_GAME_ID && elapsed > 1000L) {
             val app = WinPlayApp.from(this)
             val crashes = consoleLogs.filter { it.level == "CRASH" || it.level == "ERROR" }
             val latestHeal = WinPlaySelfHealer.events.value.lastOrNull()?.fixApplied.orEmpty()
@@ -916,6 +997,9 @@ class GameRunnerActivity : ComponentActivity() {
         const val EXTRA_GAME_ID = "winplay.extra.GAME_ID"
         const val EXTRA_OPEN_LAYOUT_EDITOR = "winplay.extra.OPEN_LAYOUT_EDITOR"
         const val EXTRA_OPEN_CHEATS_DRAWER = "winplay.extra.OPEN_CHEATS_DRAWER"
+        const val EXTRA_PLAY_SANDBOX = "winplay.extra.PLAY_SANDBOX"
+        const val SANDBOX_GAME_ID = "__winplay_builtin_sandbox__"
+        const val RESULT_OPEN_ENGINES_HUB = 9001
 
         fun createIntent(
             context: Context,
@@ -927,6 +1011,11 @@ class GameRunnerActivity : ComponentActivity() {
             putExtra(EXTRA_OPEN_LAYOUT_EDITOR, openLayoutEditor)
             putExtra(EXTRA_OPEN_CHEATS_DRAWER, openCheatsDrawer)
         }
+
+        fun createSandboxIntent(context: Context): Intent =
+            Intent(context, GameRunnerActivity::class.java).apply {
+                putExtra(EXTRA_PLAY_SANDBOX, true)
+            }
     }
 }
 
@@ -1275,17 +1364,28 @@ private fun GameRunnerHostScreen(
                         }
                         Text(diag.rootCause, color = WinPlayColors.TextPrimary, fontSize = 11.5.sp, lineHeight = 15.sp)
                         Text("Recommended Fix: ${diag.recommendedFix}", color = WinPlayColors.StatusGreen, fontSize = 11.sp, lineHeight = 14.5.sp)
-                        Text(
-                            text = activeCrash.take(220),
-                            color = WinPlayColors.TextMuted,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(WinPlayColors.AmoledBlack)
+                                .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
+                                .padding(10.dp)
+                        ) {
+                            Text(
+                                text = activeCrash.take(420),
+                                color = WinPlayColors.TextSecondary,
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Spacer(Modifier.height(2.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            if (diag.action != AiRepairAction.NONE && diag.action != AiRepairAction.INSTALL_RENPY_PACK && diag.action != AiRepairAction.REQUEST_STORAGE_ACCESS) {
+                            val showPrimaryAiBtn = diag.action != AiRepairAction.NONE &&
+                                diag.action != AiRepairAction.SWITCH_LOW_RAM_SAFE_MODE
+                            if (showPrimaryAiBtn) {
                                 WinPlayPlasmaButton(
                                     text = diag.actionLabel,
                                     onClick = { onApplyAiDiagnosis(diag) },
@@ -1293,15 +1393,17 @@ private fun GameRunnerHostScreen(
                                     style = PlasmaButtonStyle.EMERALD,
                                     compact = true
                                 )
+                            } else {
+                                WinPlayPlasmaButton(
+                                    text = "Retry Safe Mode",
+                                    onClick = onAutoRecoverSafeMode,
+                                    icon = WinPlayIcons.AiShield,
+                                    style = PlasmaButtonStyle.GOLD,
+                                    compact = true
+                                )
                             }
-                            WinPlayPlasmaButton(
-                                text = "Safe Mode",
-                                onClick = onAutoRecoverSafeMode,
-                                style = PlasmaButtonStyle.GOLD,
-                                compact = true
-                            )
-                            if (consoleLogs.isNotEmpty()) {
-                                WinPlayPlasmaButton("Copy Logs", onCopyLogs, icon = Icons.Rounded.ContentCopy, style = PlasmaButtonStyle.GHOST, compact = true)
+                            if (consoleLogs.isNotEmpty() || activeCrash.isNotBlank()) {
+                                WinPlayPlasmaButton("Copy Error", onCopyLogs, icon = Icons.Rounded.ContentCopy, style = PlasmaButtonStyle.GHOST, compact = true)
                             }
                             WinPlayPlasmaButton("Library", onExit, style = PlasmaButtonStyle.PRIMARY, compact = true)
                         }

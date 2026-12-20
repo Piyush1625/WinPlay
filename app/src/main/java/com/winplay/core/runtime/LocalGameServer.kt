@@ -46,6 +46,7 @@ class LocalGameServer(
     private val vfs: ModOverlayVfs,
     private val entryRelativePath: String,
     private val isFlashSwf: Boolean,
+    private val isBuiltinSandbox: Boolean = false,
     private val perfProfile: WinPlayPerformanceProfile,
     private val initialCheatProfile: WinPlayCheatProfile = WinPlayCheatProfile(),
     private val injectNodeNwPolyfill: Boolean = false,
@@ -70,6 +71,7 @@ class LocalGameServer(
 
     val launchUrl: String
         get() = when {
+            isBuiltinSandbox -> "$baseUrl/__winplay/sandbox.html"
             isRenPyWasmMode -> "$baseUrl/index.html"
             isFlashSwf -> "$baseUrl/__winplay/flash.html"
             else -> "$baseUrl/${entryRelativePath.trimStart('/')}"
@@ -120,6 +122,12 @@ class LocalGameServer(
                         applySecurityHeaders(call)
                         serveStaticFile(call, targetFile, sourceTag = "DISK")
                     }
+                }
+
+                get("/__winplay/sandbox.html") {
+                    applySecurityHeaders(call, enableCoep = false)
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    call.respondText(buildBuiltinSandboxHtml(), ContentType.Text.Html)
                 }
 
                 get("/__winplay/flash.html") {
@@ -513,6 +521,87 @@ class LocalGameServer(
             }
         }
         call.respond(rangeContent)
+    }
+
+    private fun buildBuiltinSandboxHtml(): String {
+        val d = '$'
+        return """
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+          <meta charset="utf-8" />
+          <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+          <script src="/__winplay/shim.js"></script>
+          <style>
+            html,body{margin:0;padding:0;width:100%;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden;user-select:none}
+            canvas{display:block;width:100vw;height:100vh}
+            #hud{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);background:rgba(12,12,18,0.88);border:1px solid rgba(255,255,255,0.16);border-radius:14px;padding:8px 14px;display:flex;gap:14px;font-size:12px;font-family:monospace;pointer-events:none}
+            .gold{color:#FACC15}.hp{color:#4ADE80}.key{color:#60A5FA}
+          </style>
+        </head>
+        <body>
+          <canvas id="c"></canvas>
+          <div id="hud">
+            <span class="hp" id="hHp">HP 100/100</span>
+            <span class="gold" id="hGold">GOLD 500</span>
+            <span class="key" id="hKey">KEY: —</span>
+          </div>
+          <script>
+            const actor = { _name:'Hero', _hp:100, _mhp:100, _mp:50, _mmp:50, _tp:25, _level:5, _exp:120, isActor:()=>true, isEnemy:()=>false,
+              gainHp(v){ this._hp = Math.max(0, Math.min(this._mhp, this._hp + v)); },
+              recoverAll(){ this._hp = this._mhp; this._mp = this._mmp; },
+              changeLevel(lv){ this._level = lv; }
+            };
+            window.${d}gameParty = { _gold: 500, members:()=>[actor], gainGold(n){ this._gold += n; }, loseGold(n){ this._gold = Math.max(0, this._gold - n); }, gainItem(){} };
+            window.${d}gameVariables = { _data: [0, 500, 100, 5, 25], value(i){ return this._data[i]||0; }, setValue(i,v){ this._data[i]=v; } };
+            window.${d}gameSwitches = { _data: [false, true, false, true], value(i){ return !!this._data[i]; }, setValue(i,v){ this._data[i]=!!v; } };
+            window.${d}dataSystem = { variables:['','Gold','PlayerHP','Level','Affection'], switches:['','IntroDone','BossDoor','GodChest'] };
+            window.${d}gamePlayer = { _through:false, _moveSpeed:4 };
+            window.SceneManager = { _scene: {} };
+
+            const canvas = document.getElementById('c');
+            const ctx = canvas.getContext('2d');
+            let px = 0.5, py = 0.5, vx = 0, vy = 0, lastKey = 'Ready';
+            const keys = {};
+            const orbs = Array.from({length: 8}, (_,i)=>({x:0.15+Math.random()*0.7, y:0.2+Math.random()*0.6, r:9}));
+            function resize(){ canvas.width = innerWidth * (devicePixelRatio||1); canvas.height = innerHeight * (devicePixelRatio||1); }
+            addEventListener('resize', resize); resize();
+            addEventListener('keydown', e => { keys[e.key]=true; lastKey=e.key+' ('+e.keyCode+')'; if(e.key==='z'||e.key==='Enter'||e.key===' ') { window.${d}gameParty._gold += 25; actor._hp = Math.max(10, actor._hp - 5); } });
+            addEventListener('keyup', e => { keys[e.key]=false; });
+
+            function loop() {
+              const spd = (window.__winplayCheats && window.__winplayCheats.masterEnabled ? (window.__winplayCheats.speedMultiplier||1) : 1) * 0.0055;
+              vx = (keys['ArrowRight']?1:0) - (keys['ArrowLeft']?1:0);
+              vy = (keys['ArrowDown']?1:0) - (keys['ArrowUp']?1:0);
+              px = Math.max(0.06, Math.min(0.94, px + vx * spd));
+              py = Math.max(0.12, Math.min(0.86, py + vy * spd));
+              const w = canvas.width, h = canvas.height;
+              ctx.fillStyle = '#050508'; ctx.fillRect(0,0,w,h);
+              ctx.strokeStyle = 'rgba(255,255,255,0.04)'; ctx.lineWidth = 1;
+              for(let x=0;x<w;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
+              for(let y=0;y<h;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();}
+              ctx.fillStyle = '#9CA3AF'; ctx.font = (14*(devicePixelRatio||1))+'px system-ui'; ctx.textAlign='center';
+              ctx.fillText('WINPLAY LIVE ENGINE SANDBOX  •  Test D-Pad, Controller, Cheats & HUD', w/2, 42*(devicePixelRatio||1));
+              for (const o of orbs) {
+                const dx = (px-o.x)*w, dy = (py-o.y)*h;
+                if (Math.hypot(dx,dy) < 28*(devicePixelRatio||1)) { o.x=0.15+Math.random()*0.7; o.y=0.2+Math.random()*0.6; window.${d}gameParty._gold += 100; }
+                ctx.fillStyle = '#FACC15'; ctx.beginPath(); ctx.arc(o.x*w, o.y*h, o.r*(devicePixelRatio||1), 0, Math.PI*2); ctx.fill();
+              }
+              ctx.fillStyle = '#3B82F6'; ctx.beginPath(); ctx.arc(px*w, py*h, 16*(devicePixelRatio||1), 0, Math.PI*2); ctx.fill();
+              ctx.strokeStyle = '#FFFFFF'; ctx.lineWidth = 2*(devicePixelRatio||1); ctx.stroke();
+              document.getElementById('hHp').textContent = 'HP ' + actor._hp + '/' + actor._mhp + '  LV ' + actor._level;
+              document.getElementById('hGold').textContent = 'GOLD ' + window.${d}gameParty._gold;
+              document.getElementById('hKey').textContent = 'KEY: ' + lastKey;
+              requestAnimationFrame(loop);
+            }
+            requestAnimationFrame(loop);
+            if (window.WinPlayNativeFs && window.WinPlayNativeFs.reportEngineReady) {
+              setTimeout(() => window.WinPlayNativeFs.reportEngineReady(), 120);
+            }
+          </script>
+        </body>
+        </html>
+        """.trimIndent()
     }
 
     private fun buildFlashWrapperHtml(encodedSwfPath: String, useOfflineRuffle: Boolean): String {

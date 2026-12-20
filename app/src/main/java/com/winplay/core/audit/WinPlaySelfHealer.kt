@@ -225,19 +225,24 @@ object WinPlaySelfHealer {
                 rawSnippet = snippet
             )
 
-            // 5. Python bytecode / .pyc mismatch
+            // 5. Python / Cython ABI or Module mismatch in PC Ren'Py vs WebAssembly
             lower.contains("bad magic number") ||
                 lower.contains("invalid marshal") ||
-                (lower.contains("importerror") && lower.contains(".pyc")) -> AiDiagnosis(
-                signatureId = "PYTHON_BYTECODE_MISMATCH",
-                title = "Python Bytecode Version Mismatch (`.pyc`)",
+                lower.contains("binary incompatibility") ||
+                lower.contains("undefined symbol") ||
+                lower.contains("modulenotfounderror") ||
+                (lower.contains("importerror") && (lower.contains(".pyc") || lower.contains("renpy") || lower.contains("cython"))) ||
+                (lower.contains("attributeerror") && lower.contains("renpy")) ||
+                (lower.contains("exited unexpectedly") && !lower.contains("main.py") && !lower.contains("failed to fetch")) -> AiDiagnosis(
+                signatureId = "RENPY_CYTHON_ABI_MISMATCH",
+                title = "PC Ren'Py Version / Native Engine Needed",
                 severity = AiSeverity.HIGH,
-                confidencePercent = 93,
-                rootCause = "Desktop `.pyc` bytecode from another Python version collided with Ren'Py Web's Python 3.11 WASM runtime.",
-                recommendedFix = "Rebuild `game.zip` stripping mismatched `.pyc`/`__pycache__` files so pure `.py` sources execute cleanly.",
-                actionLabel = "Strip .pyc & Rebuild",
-                action = AiRepairAction.REBUILD_RENPY_PACK_WITH_MAINPY,
-                autoApplicable = true,
+                confidencePercent = 96,
+                rootCause = "This PC Ren'Py build's Python/Cython scripts or bytecode do not match the compact WebAssembly 8.3.7 ABI, causing Python to exit during startup.",
+                recommendedFix = "Install the Native ARM64 Ren'Py Engine APK from Engines Hub (mounts folders directly in ~2s with zero packing, just like native runners).",
+                actionLabel = "Open Engines Hub",
+                action = AiRepairAction.INSTALL_RENPY_PACK,
+                autoApplicable = false,
                 sourceGameId = gameId,
                 sourceGameTitle = gameTitle,
                 rawSnippet = snippet

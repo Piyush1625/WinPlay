@@ -20,6 +20,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -436,7 +437,7 @@ fun WinPlayFilterPill(
 }
 
 /**
- * Fluid Capsule Segmented Switcher for clean sub-workspace navigation.
+ * Fluid Liquid Glass Segmented Switcher with spring-animated sliding pill indicator.
  */
 @Composable
 fun WinPlaySegmentedBar(
@@ -445,51 +446,80 @@ fun WinPlaySegmentedBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    if (options.isEmpty()) return
+    val clamped = selectedIndex.coerceIn(0, options.lastIndex)
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(WinPlayColors.SurfaceLow)
-            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(14.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        options.forEachIndexed { idx, label ->
-            val selected = idx == selectedIndex
-            val bg by animateColorAsState(
-                targetValue = if (selected) WinPlayColors.SurfaceHigh else Color.Transparent,
-                animationSpec = tween(180),
-                label = "seg_bg_$idx"
-            )
-            val txt by animateColorAsState(
-                targetValue = if (selected) Color.White else WinPlayColors.TextSecondary,
-                animationSpec = tween(180),
-                label = "seg_txt_$idx"
-            )
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(bg)
-                    .then(
-                        if (selected) Modifier.border(1.dp, WinPlayColors.HairlineStrong, RoundedCornerShape(10.dp))
-                        else Modifier
-                    )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) { onSelect(idx) }
-                    .padding(vertical = 8.dp, horizontal = 4.dp)
-            ) {
-                Text(
-                    text = label,
-                    color = txt,
-                    fontSize = 11.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            .height(40.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(Color(0xE014141D), Color(0xF00B0B10))
                 )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.06f))
+                ),
+                shape = RoundedCornerShape(20.dp)
+            )
+            .padding(3.dp)
+    ) {
+        val slotWidth = maxWidth / options.size
+        val pillOffset by animateDpAsState(
+            targetValue = slotWidth * clamped,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
+            label = "seg_liquid_pill"
+        )
+        Box(
+            modifier = Modifier
+                .offset(x = pillOffset)
+                .width(slotWidth)
+                .fillMaxSize()
+                .clip(RoundedCornerShape(17.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.20f), Color.White.copy(alpha = 0.09f))
+                    )
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(Color.White.copy(alpha = 0.42f), Color.White.copy(alpha = 0.10f))
+                    ),
+                    shape = RoundedCornerShape(17.dp)
+                )
+        )
+        Row(modifier = Modifier.fillMaxSize()) {
+            options.forEachIndexed { idx, label ->
+                val selected = idx == clamped
+                val txt by animateColorAsState(
+                    targetValue = if (selected) Color.White else WinPlayColors.TextSecondary,
+                    animationSpec = tween(180),
+                    label = "seg_txt_$idx"
+                )
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelect(idx) }
+                        .padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = txt,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
@@ -503,11 +533,13 @@ data class DockDestination(
 )
 
 /**
- * Floating Fluid AMOLED Capsule Navigation Bar (v3.0).
+ * Apple Music-Inspired Liquid Glass Floating Navigation Bar (v3.2).
  *
- * Floating elevated pure-black capsule with crisp top-edge highlight, dedicated equal-width
- * slots, animated active pill indicator + accent dot, and custom WinPlay vector icons so
- * navigation feels expressive, fluid, and completely overlap-free.
+ * Features:
+ * - Translucent frosted multi-stop Liquid Glass pill container with specular top rim lighting.
+ * - Physics-driven sliding glass lens pill (`animateDpAsState` + spring bounce) that glides
+ *   fluidly behind the active destination across all 5 tabs.
+ * - Tactile icon scale spring & crisp active tinting with zero overlapping labels.
  */
 @Composable
 fun WinPlayFloatingDock(
@@ -516,81 +548,127 @@ fun WinPlayFloatingDock(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (destinations.isEmpty()) return
+    val clampedIndex = selectedIndex.coerceIn(0, destinations.lastIndex)
+    val activeAccent by animateColorAsState(
+        targetValue = destinations[clampedIndex].accent,
+        animationSpec = tween(220),
+        label = "dock_active_accent"
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .background(
                 Brush.verticalGradient(
                     0f to Color.Transparent,
-                    0.45f to Color(0xCC000000),
-                    1f to Color(0xFF000000)
+                    0.42f to Color(0xB8000000),
+                    1f to Color(0xF5000000)
                 )
             )
             .navigationBarsPadding()
             .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xF50A0A0E))
-                .border(1.dp, WinPlayColors.HairlineStrong, RoundedCornerShape(22.dp))
-                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .height(62.dp)
+                .clip(RoundedCornerShape(31.dp))
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color(0xDC1B1B25),
+                        0.45f to Color(0xE80F0F16),
+                        1f to Color(0xF208080D)
+                    )
+                )
+                .border(
+                    width = 1.dp,
+                    brush = Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = 0.30f),
+                        0.5f to Color.White.copy(alpha = 0.09f),
+                        1f to Color.White.copy(alpha = 0.16f)
+                    ),
+                    shape = RoundedCornerShape(31.dp)
+                )
+                .padding(5.dp)
         ) {
-            destinations.forEach { dest ->
-                val isSelected = selectedIndex == dest.index
-                val pillBg by animateColorAsState(
-                    targetValue = if (isSelected) dest.accent.copy(alpha = 0.14f) else Color.Transparent,
-                    animationSpec = tween(200),
-                    label = "dock_bg_${dest.index}"
-                )
-                val pillBorder by animateColorAsState(
-                    targetValue = if (isSelected) dest.accent.copy(alpha = 0.42f) else Color.Transparent,
-                    animationSpec = tween(200),
-                    label = "dock_bdr_${dest.index}"
-                )
-                val tint by animateColorAsState(
-                    targetValue = if (isSelected) dest.accent else WinPlayColors.TextMuted,
-                    animationSpec = tween(200),
-                    label = "dock_tint_${dest.index}"
-                )
-                val iconScale by animateFloatAsState(
-                    targetValue = if (isSelected) 1.08f else 0.96f,
-                    animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-                    label = "dock_scale_${dest.index}"
-                )
+            val slotWidth = maxWidth / destinations.size
+            val slidingOffset by animateDpAsState(
+                targetValue = slotWidth * clampedIndex,
+                animationSpec = spring(dampingRatio = 0.70f, stiffness = 340f),
+                label = "liquid_glass_pill_slide"
+            )
 
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(pillBg)
-                        .border(1.dp, pillBorder, RoundedCornerShape(16.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { onSelect(dest.index) }
-                        .padding(vertical = 7.dp, horizontal = 2.dp)
-                ) {
-                    Icon(
-                        imageVector = dest.icon,
-                        contentDescription = dest.label,
-                        tint = tint,
-                        modifier = Modifier.size(19.dp).scale(iconScale)
+            // Sliding Liquid Glass Lens Pill (Apple Music-style translucent specular capsule)
+            Box(
+                modifier = Modifier
+                    .offset(x = slidingOffset)
+                    .width(slotWidth)
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.22f),
+                            0.48f to activeAccent.copy(alpha = 0.15f),
+                            1f to Color.White.copy(alpha = 0.08f)
+                        )
                     )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = dest.label,
-                        color = if (isSelected) Color.White else WinPlayColors.TextMuted,
-                        fontSize = 9.5.sp,
-                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = 0.50f),
+                            0.65f to activeAccent.copy(alpha = 0.28f),
+                            1f to Color.White.copy(alpha = 0.14f)
+                        ),
+                        shape = RoundedCornerShape(26.dp)
                     )
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                destinations.forEachIndexed { idx, dest ->
+                    val isSelected = clampedIndex == idx
+                    val tint by animateColorAsState(
+                        targetValue = if (isSelected) Color.White else WinPlayColors.TextMuted,
+                        animationSpec = tween(200),
+                        label = "dock_tint_${dest.index}"
+                    )
+                    val iconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.10f else 0.94f,
+                        animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
+                        label = "dock_scale_${dest.index}"
+                    )
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { onSelect(dest.index) }
+                            .padding(horizontal = 2.dp)
+                    ) {
+                        Icon(
+                            imageVector = dest.icon,
+                            contentDescription = dest.label,
+                            tint = if (isSelected && dest.accent != WinPlayColors.AccentWhite) dest.accent else tint,
+                            modifier = Modifier.size(19.dp).scale(iconScale)
+                        )
+                        Spacer(Modifier.height(2.5.dp))
+                        Text(
+                            text = dest.label,
+                            color = if (isSelected) Color.White else WinPlayColors.TextMuted,
+                            fontSize = 9.5.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

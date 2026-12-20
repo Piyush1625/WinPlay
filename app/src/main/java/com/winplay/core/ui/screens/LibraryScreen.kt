@@ -106,7 +106,8 @@ fun LibraryScreen(
     onPlayWithCheats: (GameEntity) -> Unit,
     onToggleFavorite: (GameEntity) -> Unit,
     onOpenEnginesTab: () -> Unit,
-    onOpenCheatsTab: () -> Unit
+    onOpenCheatsTab: () -> Unit,
+    onLaunchSandboxDemo: () -> Unit = {}
 ) {
     var addMenuExpanded by remember { mutableStateOf(false) }
     var selectedCollection by remember { mutableStateOf("ALL") }
@@ -145,16 +146,16 @@ fun LibraryScreen(
 
     LazyVerticalGrid(
         columns = if (gridView) GridCells.Adaptive(minSize = 160.dp) else GridCells.Fixed(1),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 112.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
         // 1. Sleek Console Deck Header + Unified Pill Search Capsule
         item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -199,7 +200,12 @@ fun LibraryScreen(
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        LibraryIconChip(
+                            icon = WinPlayIcons.PlayTriangle,
+                            desc = "Launch Live UI Sandbox",
+                            tint = WinPlayColors.StatusGreen
+                        ) { onLaunchSandboxDemo() }
                         LibraryIconChip(
                             icon = if (gridView) WinPlayIcons.ListRows else WinPlayIcons.GridTiles,
                             desc = "Switch Layout"
@@ -307,31 +313,41 @@ fun LibraryScreen(
             }
         }
 
-        // 3. Collection Shelves + Engine Filters + Sort Strip
+        // 3. Collection Shelves + Engine Filters + Sort Strip (Tight, zero awkward gaps!)
         if (games.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        ) {
                             Text(
                                 text = "COLLECTIONS",
                                 color = WinPlayColors.TextSecondary,
-                                fontSize = 10.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 1.sp
+                                letterSpacing = 0.9.sp
                             )
                             Text(
                                 text = "${filteredGames.size}/${games.size}",
                                 color = WinPlayColors.TextMuted,
-                                fontSize = 10.5.sp,
+                                fontSize = 10.sp,
                                 fontFamily = FontFamily.Monospace
                             )
                             if (totalModCount > 0 || totalSnapshotCount > 0) {
-                                Text("• $totalModCount mods • $totalSnapshotCount saves", color = WinPlayColors.TextMuted, fontSize = 10.sp)
+                                Text(
+                                    text = "• ${totalModCount}m • ${totalSnapshotCount}s",
+                                    color = WinPlayColors.TextMuted,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -345,18 +361,18 @@ fun LibraryScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(9.dp))
                                 .background(WinPlayColors.SurfaceLow)
-                                .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
+                                .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(9.dp))
                                 .clickable { onSortModeChange(nextSort) }
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
-                            Icon(Icons.Rounded.Sort, contentDescription = null, tint = WinPlayColors.TextSecondary, modifier = Modifier.size(13.dp))
-                            Text(sortMode.lowercase().replaceFirstChar { it.uppercase() }, color = WinPlayColors.TextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+                            Icon(Icons.Rounded.Sort, contentDescription = null, tint = WinPlayColors.TextSecondary, modifier = Modifier.size(12.dp))
+                            Text(sortMode.lowercase().replaceFirstChar { it.uppercase() }, color = WinPlayColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Medium)
                         }
                     }
 
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
                             WinPlayFilterPill("All (${games.size})", selectedCollection == "ALL" && engineFilter == null, {
                                 selectedCollection = "ALL"
@@ -484,8 +500,8 @@ private fun SpotlightHeroBanner(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(212.dp)
-            .clip(RoundedCornerShape(20.dp))
+            .height(186.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(WinPlayColors.SurfaceLow)
             .border(1.dp, engineAccent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
             .clickable(onClick = onOpenDetail)
@@ -670,7 +686,12 @@ private fun CompactLibraryActionPill(
 }
 
 @Composable
-private fun LibraryIconChip(icon: ImageVector, desc: String, onClick: () -> Unit) {
+private fun LibraryIconChip(
+    icon: ImageVector,
+    desc: String,
+    tint: Color = WinPlayColors.TextPrimary,
+    onClick: () -> Unit
+) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -680,7 +701,7 @@ private fun LibraryIconChip(icon: ImageVector, desc: String, onClick: () -> Unit
             .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(11.dp))
             .clickable(onClick = onClick)
     ) {
-        Icon(icon, contentDescription = desc, tint = WinPlayColors.TextPrimary, modifier = Modifier.size(17.dp))
+        Icon(icon, contentDescription = desc, tint = tint, modifier = Modifier.size(17.dp))
     }
 }
 

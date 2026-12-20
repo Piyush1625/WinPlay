@@ -292,7 +292,15 @@ class NodeJsPolyfillBridge(
                   window.__WINPLAY_SHIM_LOADED__ = true;
                   const nativeFs = window.$JS_BRIDGE_NAME;
 
-                  // 1. Live Console & Error Telemetry Capture
+                  // 1. Live Console, Emscripten stdout/stderr & Python Traceback Telemetry Capture
+                  const recentEngineOut = [];
+                  function pushEngineLine(line) {
+                    if (!line) return;
+                    const s = String(line).trim();
+                    if (!s) return;
+                    recentEngineOut.push(s);
+                    if (recentEngineOut.length > 40) recentEngineOut.shift();
+                  }
                   function sendLog(level, args) {
                     try {
                       const msg = Array.from(args).map(a => {
@@ -300,13 +308,42 @@ class NodeJsPolyfillBridge(
                         if (typeof a === 'object') { try { return JSON.stringify(a); } catch (_) { return String(a); } }
                         return String(a);
                       }).join(' ');
+                      pushEngineLine(msg);
                       if (nativeFs && nativeFs.reportConsoleMessage) nativeFs.reportConsoleMessage(level, msg);
                     } catch (_) {}
                   }
+                  const origLog = console.log.bind(console);
                   const origErr = console.error.bind(console);
                   const origWarn = console.warn.bind(console);
+                  console.log = function() {
+                    try {
+                      const txt = Array.from(arguments).map(String).join(' ');
+                      pushEngineLine(txt);
+                      if (/(traceback|error:|exception|errno|importerror|modulenotfound|attributeerror|syntaxerror)/i.test(txt)) {
+                        if (nativeFs && nativeFs.reportConsoleMessage) nativeFs.reportConsoleMessage('ERROR', txt);
+                      }
+                    } catch (_) {}
+                    origLog.apply(console, arguments);
+                  };
                   console.error = function() { sendLog('ERROR', arguments); origErr.apply(console, arguments); };
                   console.warn = function() { sendLog('WARN', arguments); origWarn.apply(console, arguments); };
+                  function readEmscriptenTraceback() {
+                    const out = [];
+                    try {
+                      if (window.FS && window.FS.readFile) {
+                        for (const p of ['/traceback.txt', '/log.txt', '/game/traceback.txt']) {
+                          try {
+                            const txt = window.FS.readFile(p, { encoding: 'utf8' });
+                            if (txt && txt.trim()) out.push('--- ' + p + ' ---\n' + txt.trim().slice(-1400));
+                          } catch (_) {}
+                        }
+                      }
+                    } catch (_) {}
+                    if (out.length === 0 && recentEngineOut.length > 0) {
+                      out.push(recentEngineOut.slice(-14).join('\n'));
+                    }
+                    return out.join('\n').trim();
+                  }
                   window.addEventListener('error', function(ev) {
                     sendLog('CRASH', [ev.message + ' (' + (ev.filename || '') + ':' + (ev.lineno || 0) + ')', ev.error]);
                   });
@@ -527,8 +564,10 @@ class NodeJsPolyfillBridge(
                         const txtEl = document.getElementById('statusTextDiv');
                         const raw = txtEl ? (txtEl.textContent || '').trim() : '';
                         if (raw && /(could not|aborted unexpectedly|exited unexpectedly|traceback|does not support)/i.test(raw)) {
-                          sendLog('CRASH', [raw]);
-                          notifyError(raw);
+                          const tb = readEmscriptenTraceback();
+                          const fullErr = tb ? (raw + '\n' + tb) : raw;
+                          sendLog('CRASH', [fullErr]);
+                          notifyError(fullErr);
                         }
                         return;
                       }

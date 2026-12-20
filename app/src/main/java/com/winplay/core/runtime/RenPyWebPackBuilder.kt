@@ -290,115 +290,120 @@ object RenPyWebPackBuilder {
         val inlineFiles = LinkedHashMap<String, Any>()
         val remoteMeta = LinkedHashMap<String, String>()
         val requiredDirs = LinkedHashSet<String>()
+        val rpaSession = rpaReader?.openSession()
 
-        fun classifyAsset(relPath: String, sizeBytes: Long, source: Any) {
-            val lower = relPath.lowercase()
-            if (lower.endsWith(".rpa") || lower.startsWith("saves/") || lower.endsWith(".log") || lower == "renpyweb_remote_files.txt") {
-                return
-            }
-            val ext = lower.substringAfterLast('.', "")
-            val isGuiCritical = lower.startsWith("gui/") || lower.contains("/gui/") ||
-                lower.contains("window_icon") || lower.contains("presplash") || lower.contains("splash")
-
-            if (!isGuiCritical && ext in IMAGE_EXTS && sizeBytes >= 16_384L) {
-                val dims = when (source) {
-                    is File -> RpaVirtualReader.probeImageDimensionsFromFile(source)
-                    is RpaEntry -> rpaReader?.probeImageDimensions(source)
-                    else -> null
+        try {
+            fun classifyAsset(relPath: String, sizeBytes: Long, source: Any) {
+                val lower = relPath.lowercase()
+                if (lower.endsWith(".rpa") || lower.startsWith("saves/") || lower.endsWith(".log") || lower == "renpyweb_remote_files.txt") {
+                    return
                 }
-                if (dims != null) {
-                    remoteMeta[relPath] = "image ${dims.first},${dims.second}"
+                val ext = lower.substringAfterLast('.', "")
+                val isGuiCritical = lower.startsWith("gui/") || lower.contains("/gui/") ||
+                    lower.contains("window_icon") || lower.contains("presplash") || lower.contains("splash")
+
+                if (!isGuiCritical && ext in IMAGE_EXTS && sizeBytes >= 16_384L) {
+                    val dims = when (source) {
+                        is File -> RpaVirtualReader.probeImageDimensionsFromFile(source)
+                        is RpaEntry -> rpaSession?.probeImageDimensions(source) ?: rpaReader?.probeImageDimensions(source)
+                        else -> null
+                    }
+                    if (dims != null) {
+                        remoteMeta[relPath] = "image ${dims.first},${dims.second}"
+                        recordParentDirs(relPath, requiredDirs)
+                        return
+                    }
+                }
+                if (!isGuiCritical && ext in AUDIO_EXTS && sizeBytes > SMALL_SFX_INLINE_LIMIT_BYTES) {
+                    val rtype = if (lower.contains("voice") || lower.contains("vo/") || lower.contains("dialog")) "voice" else "music"
+                    remoteMeta[relPath] = "$rtype -"
                     recordParentDirs(relPath, requiredDirs)
                     return
                 }
-            }
-            if (!isGuiCritical && ext in AUDIO_EXTS && sizeBytes > SMALL_SFX_INLINE_LIMIT_BYTES) {
-                val rtype = if (lower.contains("voice") || lower.contains("vo/") || lower.contains("dialog")) "voice" else "music"
-                remoteMeta[relPath] = "$rtype -"
-                recordParentDirs(relPath, requiredDirs)
-                return
-            }
-            if (ext in VIDEO_EXTS && sizeBytes > SMALL_SFX_INLINE_LIMIT_BYTES) {
-                remoteMeta[relPath] = "video -"
-                recordParentDirs(relPath, requiredDirs)
-                return
-            }
-            inlineFiles[relPath] = source
-        }
-
-        rpaReader?.entries?.forEach { entry ->
-            classifyAsset(entry.relativePath, entry.totalLength, entry)
-        }
-        looseFiles.forEach { (relPath, file) ->
-            remoteMeta.remove(relPath)
-            inlineFiles.remove(relPath)
-            classifyAsset(relPath, file.length(), file)
-        }
-
-        onProgress(0.18f, "Bundling main.py + renpy/ + ${inlineFiles.size} core scripts (${remoteMeta.size} streamed)...")
-        val tmpZip = File(packsDir, "${gameId}.tmp.zip")
-        val buf = ByteArray(64 * 1024)
-        val totalOps = (engineRenPyFiles.size + inlineFiles.size + remoteMeta.size + 2).coerceAtLeast(1)
-        var doneOps = 0
-
-        ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 128 * 1024)).use { zos ->
-            zos.setLevel(1)
-
-            // 1. CRITICAL: Write `main.py` at ZIP root (`//main.py`)
-            writeMainPyEntry(zos, mainPyFile)
-            doneOps++
-
-            // 2. CRITICAL: Write `renpy/` pure-Python runtime + `renpy/common/` at ZIP root
-            for ((rel, file) in engineRenPyFiles) {
-                zos.putNextEntry(ZipEntry("renpy/$rel"))
-                copyFileToZip(file, zos, buf)
-                zos.closeEntry()
-                doneOps++
-                if (doneOps % 40 == 0) {
-                    onProgress(0.18f + 0.25f * (doneOps.toFloat() / totalOps), "Mounting Ren'Py Python runtime (${doneOps})...")
+                if (ext in VIDEO_EXTS && sizeBytes > SMALL_SFX_INLINE_LIMIT_BYTES) {
+                    remoteMeta[relPath] = "video -"
+                    recordParentDirs(relPath, requiredDirs)
+                    return
                 }
+                inlineFiles[relPath] = source
             }
 
-            // 3. Ensure MEMFS parent directories exist for streamed remote assets
-            for (dir in requiredDirs) {
-                runCatching {
-                    zos.putNextEntry(ZipEntry("game/${dir.trimEnd('/')}/"))
+            rpaReader?.entries?.forEach { entry ->
+                classifyAsset(entry.relativePath, entry.totalLength, entry)
+            }
+            looseFiles.forEach { (relPath, file) ->
+                remoteMeta.remove(relPath)
+                inlineFiles.remove(relPath)
+                classifyAsset(relPath, file.length(), file)
+            }
+
+            onProgress(0.18f, "Bundling main.py + renpy/ + ${inlineFiles.size} core scripts (${remoteMeta.size} streamed)...")
+            val tmpZip = File(packsDir, "${gameId}.tmp.zip")
+            val buf = ByteArray(64 * 1024)
+            val totalOps = (engineRenPyFiles.size + inlineFiles.size + 2).coerceAtLeast(1)
+            var doneOps = 0
+
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tmpZip), 128 * 1024)).use { zos ->
+                zos.setLevel(1)
+
+                // 1. CRITICAL: Write `main.py` at ZIP root (`//main.py`)
+                writeMainPyEntry(zos, mainPyFile)
+                doneOps++
+
+                // 2. CRITICAL: Write `renpy/` pure-Python runtime + `renpy/common/` at ZIP root
+                for ((rel, file) in engineRenPyFiles) {
+                    zos.putNextEntry(ZipEntry("renpy/$rel"))
+                    copyFileToZip(file, zos, buf)
+                    zos.closeEntry()
+                    doneOps++
+                    if (doneOps % 40 == 0) {
+                        onProgress(0.18f + 0.25f * (doneOps.toFloat() / totalOps), "Mounting Ren'Py Python runtime (${doneOps})...")
+                    }
+                }
+
+                // 3. Ensure MEMFS parent directories exist for streamed remote assets
+                for (dir in requiredDirs) {
+                    runCatching {
+                        zos.putNextEntry(ZipEntry("game/${dir.trimEnd('/')}/"))
+                        zos.closeEntry()
+                    }
+                }
+
+                // 4. Write compact core inline game files (scripts, GUI, fonts, small SFX)
+                for ((relPath, source) in inlineFiles) {
+                    zos.putNextEntry(ZipEntry("game/$relPath"))
+                    when (source) {
+                        is File -> copyFileToZip(source, zos, buf)
+                        is RpaEntry -> zos.write(rpaSession?.readBytes(source) ?: rpaReader?.readBytes(source) ?: ByteArray(0))
+                    }
+                    zos.closeEntry()
+                    doneOps++
+                    if (doneOps % 25 == 0 || doneOps >= totalOps - 2) {
+                        onProgress(0.42f + 0.48f * (doneOps.toFloat() / totalOps), "Mounting core scripts (${doneOps}/${totalOps})...")
+                    }
+                }
+
+                // 5. Write 68-byte placeholders & official game/renpyweb_remote_files.txt
+                val remoteIndexSb = StringBuilder(remoteMeta.size * 48)
+                for ((relPath, meta) in remoteMeta) {
+                    remoteIndexSb.append(relPath).append('\n').append(meta).append('\n')
+                    if (meta.startsWith("image ")) {
+                        zos.putNextEntry(ZipEntry("_placeholders/$relPath"))
+                        zos.write(RpaVirtualReader.PLACEHOLDER_PNG_1X1)
+                        zos.closeEntry()
+                    }
+                }
+                if (remoteMeta.isNotEmpty()) {
+                    zos.putNextEntry(ZipEntry("game/renpyweb_remote_files.txt"))
+                    zos.write(remoteIndexSb.toString().toByteArray(Charsets.UTF_8))
                     zos.closeEntry()
                 }
             }
 
-            // 4. Write compact core inline game files (scripts, GUI, fonts, small SFX)
-            for ((relPath, source) in inlineFiles) {
-                zos.putNextEntry(ZipEntry("game/$relPath"))
-                when (source) {
-                    is File -> copyFileToZip(source, zos, buf)
-                    is RpaEntry -> zos.write(rpaReader?.readBytes(source) ?: ByteArray(0))
-                }
-                zos.closeEntry()
-                doneOps++
-                if (doneOps % 25 == 0 || doneOps >= totalOps - 2) {
-                    onProgress(0.42f + 0.48f * (doneOps.toFloat() / totalOps), "Mounting core scripts (${doneOps}/${totalOps})...")
-                }
-            }
-
-            // 5. Write 68-byte placeholders & official game/renpyweb_remote_files.txt
-            val remoteIndexSb = StringBuilder(remoteMeta.size * 48)
-            for ((relPath, meta) in remoteMeta) {
-                remoteIndexSb.append(relPath).append('\n').append(meta).append('\n')
-                if (meta.startsWith("image ")) {
-                    zos.putNextEntry(ZipEntry("_placeholders/$relPath"))
-                    zos.write(RpaVirtualReader.PLACEHOLDER_PNG_1X1)
-                    zos.closeEntry()
-                }
-            }
-            if (remoteMeta.isNotEmpty()) {
-                zos.putNextEntry(ZipEntry("game/renpyweb_remote_files.txt"))
-                zos.write(remoteIndexSb.toString().toByteArray(Charsets.UTF_8))
-                zos.closeEntry()
-            }
+            finalizeZip(tmpZip, outZip, stampFile, fingerprint)
+        } finally {
+            rpaSession?.close()
         }
-
-        finalizeZip(tmpZip, outZip, stampFile, fingerprint)
         onProgress(1f, "Instant progressive pack ready (${formatMb(outZip.length())})")
         return RenPyPackResult(
             zipFile = outZip,

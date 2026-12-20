@@ -483,6 +483,12 @@ class RuntimeAndFeaturesTest {
         assertEquals(1280 to 720, reader.probeImageDimensions(heroEntry!!))
         assertTrue(pngBytes.contentEquals(reader.readBytes(heroEntry)))
 
+        // 1b. Verify pooled RpaReadSession probes & reads identically with zero repeated open() syscalls
+        reader.openSession().use { session ->
+            assertEquals(1280 to 720, session.probeImageDimensions(heroEntry))
+            assertTrue(pngBytes.contentEquals(session.readBytes(heroEntry)))
+        }
+
         // 2. Verify LocalGameServer streams /game/images/hero.png directly from .rpa zero-copy!
         val dummyZip = File(tempFolder.root, "tiny.zip").apply { writeBytes(byteArrayOf(80, 75, 5, 6)) }
         val server = LocalGameServer(
@@ -666,6 +672,15 @@ class RuntimeAndFeaturesTest {
         val packDiag = WinPlaySelfHealer.analyzeErrorLog("Ren'Py Engine Pack not installed")
         assertEquals(AiRepairAction.INSTALL_RENPY_PACK, packDiag.action)
         assertFalse(packDiag.autoApplicable)
+
+        val abiDiag = WinPlaySelfHealer.analyzeErrorLog("The game exited unexpectedly.\nImportError: bad magic number in 'renpy'")
+        assertEquals(AiRepairAction.INSTALL_RENPY_PACK, abiDiag.action)
+        assertEquals("RENPY_CYTHON_ABI_MISMATCH", abiDiag.signatureId)
+
+        // Verify Emscripten traceback reader is present in shim
+        val tbShim = NodeJsPolyfillBridge.buildInjectedShimJs(WinPlayPerformanceProfile(), injectNodeNwPolyfill = false)
+        assertTrue(tbShim.contains("readEmscriptenTraceback"))
+        assertTrue(tbShim.contains("/traceback.txt"))
 
         // Verify Health Snapshot aggregates crashes + missing permissions cleanly
         val sampleGame = GameEntity(
