@@ -638,7 +638,7 @@ private fun AmoledBootSplash(
                     label = "Logs ($errorCount)",
                     selected = true,
                     onClick = onOpenLogs,
-                    accent = WinPlayColors.StatusRed
+                    accentColor = WinPlayColors.StatusRed
                 )
             }
             Box(

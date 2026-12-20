@@ -422,7 +422,7 @@ fun LibraryScreen(
                                 label = "Favorites ($favCount)",
                                 selected = favoritesOnly,
                                 onClick = { favoritesOnly = !favoritesOnly },
-                                accent = WinPlayColors.StatusGold
+                                accentColor = WinPlayColors.StatusGold
                             )
                         }
                         items(EngineType.entries) { engine ->
@@ -432,7 +432,7 @@ fun LibraryScreen(
                                     label = "${engine.shortBadge} ($count)",
                                     selected = engineFilter == engine.id,
                                     onClick = { onEngineFilterChange(if (engineFilter == engine.id) null else engine.id) },
-                                    accent = Color(engine.accentHex)
+                                    accentColor = Color(engine.accentHex)
                                 )
                             }
                         }
@@ -441,7 +441,7 @@ fun LibraryScreen(
                                 label = "Cheats",
                                 selected = false,
                                 onClick = onOpenCheatsTab,
-                                accent = WinPlayColors.StatusGold
+                                accentColor = WinPlayColors.StatusGold
                             )
                         }
                     }
