@@ -54,7 +54,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -73,8 +72,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -87,8 +84,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -106,9 +103,10 @@ import com.winplay.core.ui.components.GamepadMapperDialog
 import com.winplay.core.ui.components.PlasmaButtonStyle
 import com.winplay.core.ui.components.VirtualTouchOverlay
 import com.winplay.core.ui.components.WinPlayAnimatedProgressBar
-import com.winplay.core.ui.components.WinPlayAtmosphericCanvas
 import com.winplay.core.ui.components.WinPlayFilterPill
 import com.winplay.core.ui.components.WinPlayGlassCard
+import com.winplay.core.ui.components.WinPlayGroupDivider
+import com.winplay.core.ui.components.WinPlayGroupedCard
 import com.winplay.core.ui.components.WinPlayPlasmaButton
 import com.winplay.core.ui.components.WinPlayToggle
 import com.winplay.core.ui.theme.WinPlayColors
@@ -126,16 +124,13 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * WinPlay Aether Console Universal Game Runner Activity.
+ * Pure Black AMOLED Universal Game Runner Host Activity.
  *
- * Hosts:
- * - RPG Maker MV/MZ (with synchronous `nw.js` + Node `fs` polyfill)
- * - Ren'Py 8.x & 7.x (via In-App Downloaded WebAssembly Runtime Packs + fast cached `/game.zip`)
- * - HTML5, Twine, TyranoBuilder, Unity WebGL (COOP/COEP + `.br`/`.gz`)
- * - Adobe Flash `.swf` (Offline Ruffle WASM Pack or online fallback)
- *
- * Includes Live Universal Cheat Engine, Virtual Touch Layout Editor, Gamepad Mapper,
- * 1-Tap Screenshot Capture, Quick Macro Keyboard, and Live Debugger.
+ * - Hosts RPG Maker MV/MZ, Ren'Py 8.x/7.x (with POSIX + Android SAF fallback packing),
+ *   HTML5/Twine/Tyrano/Unity WebGL, and Offline Flash (.swf).
+ * - Stealth transparent corner triggers keep the gameplay canvas clean while offering 1-tap
+ *   access to the Live Cheat Engine and Console Tools Drawer.
+ * - Never renders virtual touch controls over boot splash or error screens.
  */
 class GameRunnerActivity : ComponentActivity() {
 
@@ -144,6 +139,7 @@ class GameRunnerActivity : ComponentActivity() {
     private var gamepadMonitor: ConnectedGamepadMonitor? = null
     private var gamepadProcessor: GamepadEventProcessor? = null
     private var audioFocusRequest: AudioFocusRequest? = null
+    private var currentBridge: NodeJsPolyfillBridge? = null
 
     private var activeGame: GameEntity? = null
     private var sessionStartMs: Long = 0L
@@ -158,7 +154,7 @@ class GameRunnerActivity : ComponentActivity() {
     private val launchUrlState = mutableStateOf<String?>(null)
     private val loadErrorState = mutableStateOf<String?>(null)
     private val bootProgressState = mutableFloatStateOf(0.08f)
-    private val bootStatusState = mutableStateOf("Initializing Aether Console Runtime...")
+    private val bootStatusState = mutableStateOf("Initializing WinPlay engine...")
     private val activeModCountState = mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -178,16 +174,14 @@ class GameRunnerActivity : ComponentActivity() {
         val monitor = ConnectedGamepadMonitor(this).also { it.start() }
         gamepadMonitor = monitor
         sessionStartMs = System.currentTimeMillis()
-
         val app = WinPlayApp.from(this)
 
-        // Show immediate Aether Console boot screen while preparing VFS / Ren'Py pack
         setContent {
             WinPlayTheme(darkTheme = true) {
                 val gameSnapshot = activeGame
                 if (gameSnapshot == null || (launchUrlState.value == null && loadErrorState.value == null)) {
-                    AetherBootSplash(
-                        title = gameSnapshot?.title ?: "WinPlay Runtime",
+                    AmoledBootSplash(
+                        title = gameSnapshot?.title ?: "WinPlay",
                         status = bootStatusState.value,
                         progress = bootProgressState.floatValue
                     )
@@ -214,7 +208,7 @@ class GameRunnerActivity : ComponentActivity() {
                         onSaveTouchLayout = {
                             lifecycleScope.launch {
                                 app.repository.updateTouchLayout(gameSnapshot.id, touchLayoutState.value)
-                                Toast.makeText(this@GameRunnerActivity, "Touch layout saved", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(this@GameRunnerActivity, "Button layout saved", Toast.LENGTH_SHORT).show()
                             }
                         },
                         onSaveGamepadProfile = { updated ->
@@ -222,7 +216,7 @@ class GameRunnerActivity : ComponentActivity() {
                             gamepadProcessor?.updateProfile(updated)
                             lifecycleScope.launch {
                                 app.repository.updateGamepadProfile(gameSnapshot.id, updated)
-                                Toast.makeText(this@GameRunnerActivity, "Gamepad profile saved", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(this@GameRunnerActivity, "Controller profile saved", Toast.LENGTH_SHORT).show()
                             }
                         },
                         onUpdateCheatProfile = { updated ->
@@ -237,7 +231,7 @@ class GameRunnerActivity : ComponentActivity() {
                                 "window.__winplayTriggerCheatAction && window.__winplayTriggerCheatAction('$action', $value);",
                                 null
                             )
-                            Toast.makeText(this@GameRunnerActivity, "Cheat applied!", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@GameRunnerActivity, "Cheat injected", Toast.LENGTH_SHORT).show()
                         },
                         onRefreshRpgState = {
                             webView?.evaluateJavascript("window.__winplayGetRpgState && window.__winplayGetRpgState();", null)
@@ -253,8 +247,8 @@ class GameRunnerActivity : ComponentActivity() {
                         },
                         onQuickSaveBackup = {
                             lifecycleScope.launch {
-                                val res = app.repository.createSaveSnapshot(gameSnapshot, "In-Game Quick Snapshot")
-                                val msg = if (res.isSuccess) "Save ZIP snapshot created!" else "No save files found yet"
+                                val res = app.repository.createSaveSnapshot(gameSnapshot, "In-Game Snapshot")
+                                val msg = if (res.isSuccess) "Save ZIP backed up" else "No save files found yet"
                                 Toast.makeText(this@GameRunnerActivity, msg, Toast.LENGTH_SHORT).show()
                             }
                         },
@@ -264,7 +258,7 @@ class GameRunnerActivity : ComponentActivity() {
                             val text = consoleLogs.joinToString("\n") { "[${it.level}] ${it.message}" }
                             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             cm.setPrimaryClip(ClipData.newPlainText("WinPlay Console Log", text))
-                            Toast.makeText(this@GameRunnerActivity, "Copied ${consoleLogs.size} log lines", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(this@GameRunnerActivity, "Copied ${consoleLogs.size} lines", Toast.LENGTH_SHORT).show()
                         },
                         onReload = { webView?.reload() },
                         onExit = { finish() }
@@ -276,16 +270,17 @@ class GameRunnerActivity : ComponentActivity() {
         lifecycleScope.launch {
             val game = app.repository.getGameById(gameId)
             if (game == null) {
-                Toast.makeText(this@GameRunnerActivity, "Game not found in library", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@GameRunnerActivity, "Game not found", Toast.LENGTH_SHORT).show()
                 finish()
                 return@launch
             }
             activeGame = game
             val appSettings = app.settingsStore.settings.first()
-            val perf = game.perfProfile()
+            val perf = game.perfProfile().let { p ->
+                p.copy(showFpsHud = p.showFpsHud && appSettings.defaultShowFpsHud)
+            }
             val touch = game.touchLayout()
             val pad = game.gamepadProfile()
-            // Merge global cheat defaults if game hasn't enabled its own yet
             val rawCheat = game.cheatProfile()
             val effectiveCheat = if (!rawCheat.masterEnabled && appSettings.globalCheatProfile.masterEnabled) {
                 appSettings.globalCheatProfile
@@ -300,8 +295,8 @@ class GameRunnerActivity : ComponentActivity() {
             gamepadProcessor = GamepadEventProcessor(pad)
             applyOrientation(perf.orientationMode)
 
-            bootProgressState.floatValue = 0.22f
-            bootStatusState.value = "Indexing game files & active mod layers..."
+            bootProgressState.floatValue = 0.20f
+            bootStatusState.value = "Indexing game files & mods..."
 
             val enabledMods = app.repository.getEnabledModsForGame(game.id)
             val modDirs = enabledMods.map { File(it.modDirPath) }.filter { it.isDirectory }
@@ -312,11 +307,7 @@ class GameRunnerActivity : ComponentActivity() {
             val serverEntry = if (isWwwSubdir) game.entryRelativePath.removePrefix("www/") else game.entryRelativePath
 
             val vfs = withContext(Dispatchers.IO) {
-                ModOverlayVfs(
-                    baseDir = contentRoot,
-                    modDirs = modDirs,
-                    caseInsensitive = perf.enableCaseInsensitiveVfs
-                )
+                ModOverlayVfs(baseDir = contentRoot, modDirs = modDirs, caseInsensitive = perf.enableCaseInsensitiveVfs)
             }
             activeModCountState.intValue = enabledMods.size
 
@@ -343,16 +334,18 @@ class GameRunnerActivity : ComponentActivity() {
                 runtimePackDir = app.runtimePacks.getRuntimeDir(engineType.pluginEngineId)
                     ?: app.runtimePacks.getRuntimeDir(EngineType.RENPY_8.pluginEngineId)
                 if (runtimePackDir == null) {
-                    loadErrorState.value = "Download the Ren'Py Instant Engine Pack (12.8 MB) inside Plugin Hub first — installs in seconds!"
+                    loadErrorState.value = "Ren'Py Engine Pack not installed. Open Plugin Hub and tap Download on 'Ren'Py 8.3 Instant Engine Pack'."
                     return@launch
                 }
-                bootStatusState.value = "Mounting Ren'Py WebAssembly Runtime & Game Pack..."
+                bootStatusState.value = "Packaging Ren'Py game assets..."
                 val packRes = withContext(Dispatchers.IO) {
                     RenPyWebPackBuilder.buildOrReuseGameZip(
                         gameId = game.id,
                         gameRoot = gameRoot,
                         modDirs = modDirs,
                         cacheRoot = cacheDir,
+                        context = this@GameRunnerActivity,
+                        treeUriString = game.treeUri,
                         onProgress = { p, label ->
                             runOnUiThread {
                                 bootProgressState.floatValue = 0.25f + p * 0.65f
@@ -362,7 +355,7 @@ class GameRunnerActivity : ComponentActivity() {
                     )
                 }
                 if (packRes.isFailure) {
-                    loadErrorState.value = "Could not package Ren'Py game folder: ${packRes.exceptionOrNull()?.message}"
+                    loadErrorState.value = packRes.exceptionOrNull()?.message ?: "Could not package Ren'Py game folder."
                     return@launch
                 }
                 renpyZip = packRes.getOrThrow()
@@ -371,7 +364,7 @@ class GameRunnerActivity : ComponentActivity() {
             }
 
             bootProgressState.floatValue = 0.94f
-            bootStatusState.value = "Starting embedded Ktor CIO game server..."
+            bootStatusState.value = "Starting embedded local server..."
 
             val server = LocalGameServer(
                 vfs = vfs,
@@ -385,15 +378,13 @@ class GameRunnerActivity : ComponentActivity() {
             val url = withContext(Dispatchers.IO) {
                 runCatching { server.start() }
             }.getOrElse { err ->
-                loadErrorState.value = "Failed to start local game server: ${err.message}"
+                loadErrorState.value = "Server startup failed: ${err.message}"
                 null
             }
             localServer = server
             launchUrlState.value = url
         }
     }
-
-    private var currentBridge: NodeJsPolyfillBridge? = null
 
     private fun pushCheatProfileToWebView(profile: WinPlayCheatProfile) {
         val wv = webView ?: return
@@ -411,14 +402,12 @@ class GameRunnerActivity : ComponentActivity() {
             val bmp = Bitmap.createBitmap(wv.width.coerceAtLeast(1), wv.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bmp)
             wv.draw(canvas)
-            val outDir = File(getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES) ?: filesDir, "WinPlay").apply {
-                mkdirs()
-            }
+            val outDir = File(getExternalFilesDir(android.os.Environment.DIRECTORY_PICTURES) ?: filesDir, "WinPlay").apply { mkdirs() }
             val safeTitle = gameTitle.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(30)
             val outFile = File(outDir, "${safeTitle}_${System.currentTimeMillis()}.png")
             FileOutputStream(outFile).use { fos -> bmp.compress(Bitmap.CompressFormat.PNG, 100, fos) }
             bmp.recycle()
-            Toast.makeText(this, "Screenshot saved: ${outFile.name}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Saved screenshot: ${outFile.name}", Toast.LENGTH_SHORT).show()
         }.onFailure { err ->
             Toast.makeText(this, "Screenshot failed: ${err.message}", Toast.LENGTH_SHORT).show()
         }
@@ -459,10 +448,7 @@ class GameRunnerActivity : ComponentActivity() {
         val wv = webView ?: return
         val safeKey = domKey.replace("'", "\\'")
         wv.post {
-            wv.evaluateJavascript(
-                "window.__winplayInjectKey && window.__winplayInjectKey('$safeKey', $legacyKeyCode, $isDown);",
-                null
-            )
+            wv.evaluateJavascript("window.__winplayInjectKey && window.__winplayInjectKey('$safeKey', $legacyKeyCode, $isDown);", null)
         }
     }
 
@@ -495,16 +481,8 @@ class GameRunnerActivity : ComponentActivity() {
         runCatching { am.requestAudioFocus(req) }
     }
 
-    override fun onPause() {
-        super.onPause()
-        webView?.onPause()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        enterImmersiveMode()
-        webView?.onResume()
-    }
+    override fun onPause() { super.onPause(); webView?.onPause() }
+    override fun onResume() { super.onResume(); enterImmersiveMode(); webView?.onResume() }
 
     override fun onDestroy() {
         val game = activeGame
@@ -525,9 +503,7 @@ class GameRunnerActivity : ComponentActivity() {
             }
         }
         audioFocusRequest?.let { req ->
-            runCatching {
-                (getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(req)
-            }
+            runCatching { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).abandonAudioFocusRequest(req) }
         }
         gamepadMonitor?.stop()
         webView?.apply {
@@ -551,40 +527,32 @@ class GameRunnerActivity : ComponentActivity() {
             gameId: String,
             openLayoutEditor: Boolean = false,
             openCheatsDrawer: Boolean = false
-        ): Intent {
-            return Intent(context, GameRunnerActivity::class.java).apply {
-                putExtra(EXTRA_GAME_ID, gameId)
-                putExtra(EXTRA_OPEN_LAYOUT_EDITOR, openLayoutEditor)
-                putExtra(EXTRA_OPEN_CHEATS_DRAWER, openCheatsDrawer)
-            }
+        ): Intent = Intent(context, GameRunnerActivity::class.java).apply {
+            putExtra(EXTRA_GAME_ID, gameId)
+            putExtra(EXTRA_OPEN_LAYOUT_EDITOR, openLayoutEditor)
+            putExtra(EXTRA_OPEN_CHEATS_DRAWER, openCheatsDrawer)
         }
     }
 }
 
 @Composable
-private fun AetherBootSplash(title: String, status: String, progress: Float) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        WinPlayAtmosphericCanvas(animate = true, darkTheme = true)
-        WinPlayGlassCard(
-            accentColor = WinPlayColors.PlasmaCyan,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth(0.84f)
-        ) {
+private fun AmoledBootSplash(title: String, status: String, progress: Float) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(WinPlayColors.AmoledBlack)
+            .padding(24.dp)
+    ) {
+        WinPlayGlassCard(cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth(0.75f)) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                modifier = Modifier.fillMaxWidth().padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = WinPlayColors.PlasmaCyan,
-                    modifier = Modifier.size(36.dp)
-                )
-                Text(title, color = WinPlayColors.TextPrimary, style = MaterialTheme.typography.titleLarge)
-                Text(status, color = WinPlayColors.TextSecondary, fontSize = 12.sp)
-                WinPlayAnimatedProgressBar(progress = progress, accent = WinPlayColors.PlasmaCyan)
+                Text(title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(status, color = WinPlayColors.TextSecondary, fontSize = 11.5.sp)
+                WinPlayAnimatedProgressBar(progress = progress, accent = WinPlayColors.AccentWhite)
             }
         }
     }
@@ -633,35 +601,40 @@ private fun GameRunnerHostScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(WinPlayColors.AmoledBlack)
     ) {
         if (loadError != null) {
-            WinPlayAtmosphericCanvas(animate = true, darkTheme = true)
-            WinPlayGlassCard(
-                accentColor = WinPlayColors.CrimsonRose,
-                modifier = Modifier.align(Alignment.Center).padding(24.dp).fillMaxWidth()
+            // Clean Pure Black Error Card — ZERO virtual buttons overlapping!
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize().padding(24.dp)
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(24.dp)
-                ) {
-                    Text("Runtime Setup Required", color = WinPlayColors.CrimsonRose, style = MaterialTheme.typography.titleLarge)
-                    Text(loadError, color = WinPlayColors.TextPrimary, style = MaterialTheme.typography.bodyMedium)
-                    WinPlayPlasmaButton(text = "Return to WinPlay", onClick = onExit, style = PlasmaButtonStyle.PRIMARY)
+                WinPlayGlassCard(accentColor = WinPlayColors.StatusRed, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth(0.84f)) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(20.dp)
+                    ) {
+                        Text("Runtime Setup Required", color = WinPlayColors.StatusRed, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text(loadError, color = WinPlayColors.TextSecondary, fontSize = 12.sp)
+                        Spacer(Modifier.height(2.dp))
+                        WinPlayPlasmaButton(text = "Return to WinPlay", onClick = onExit, style = PlasmaButtonStyle.PRIMARY, compact = true)
+                    }
                 }
             }
-        } else if (launchUrl != null) {
+            return@Box
+        }
+
+        if (launchUrl != null) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView(ctx).apply {
                         setBackgroundColor(AndroidColor.BLACK)
-                        if (perfProfile.rendererBackend == "SOFTWARE") {
-                            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                        } else {
-                            setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                        }
+                        setLayerType(
+                            if (perfProfile.rendererBackend == "SOFTWARE") View.LAYER_TYPE_SOFTWARE else View.LAYER_TYPE_HARDWARE,
+                            null
+                        )
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
@@ -673,9 +646,7 @@ private fun GameRunnerHostScreen(
                             useWideViewPort = true
                             loadWithOverviewMode = true
                             setSupportZoom(false)
-                            if (perfProfile.customUserAgent.isNotBlank()) {
-                                userAgentString = perfProfile.customUserAgent
-                            }
+                            if (perfProfile.customUserAgent.isNotBlank()) userAgentString = perfProfile.customUserAgent
                         }
                         addJavascriptInterface(bridge, NodeJsPolyfillBridge.JS_BRIDGE_NAME)
                         webChromeClient = object : WebChromeClient() {
@@ -687,13 +658,9 @@ private fun GameRunnerHostScreen(
                             }
                         }
                         webViewClient = object : WebViewClient() {
-                            override fun onReceivedError(
-                                view: WebView?,
-                                request: WebResourceRequest?,
-                                error: WebResourceError?
-                            ) {
+                            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                                 if (request?.isForMainFrame == true) {
-                                    bridge.reportConsoleMessage("CRASH", "WebView load error ${error?.errorCode}: ${error?.description}")
+                                    bridge.reportConsoleMessage("CRASH", "WebView error ${error?.errorCode}: ${error?.description}")
                                 }
                             }
                         }
@@ -702,104 +669,94 @@ private fun GameRunnerHostScreen(
                     }
                 }
             )
+
+            // Virtual Touch Controls ONLY rendered while the game is actually running
+            VirtualTouchOverlay(
+                layout = touchLayout,
+                isEditing = isEditingLayout,
+                hasPhysicalController = controllers.isNotEmpty(),
+                onVirtualKey = onVirtualKey,
+                onLayoutChanged = onTouchLayoutChanged,
+                onFinishEditing = {
+                    isEditingLayout = false
+                    onSaveTouchLayout()
+                }
+            )
         }
 
-        // Virtual Touch Overlay & Visual Layout Editor
-        VirtualTouchOverlay(
-            layout = touchLayout,
-            isEditing = isEditingLayout,
-            hasPhysicalController = controllers.isNotEmpty(),
-            onVirtualKey = onVirtualKey,
-            onLayoutChanged = onTouchLayoutChanged,
-            onFinishEditing = {
-                isEditingLayout = false
-                onSaveTouchLayout()
-            }
-        )
-
-        // Top-Left Floating Aether Console HUD Pill + Dedicated 1-Tap Gold CHEAT Pill
-        if (!isEditingLayout && loadError == null) {
+        // STEALTH TRANSPARENT CORNER TRIGGERS (Keep gameplay completely unobstructed!)
+        if (!isEditingLayout && !drawerOpen) {
+            // 1. Subtle Top-Left Menu Handle + Optional Minimal FPS Counter
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(12.dp)
+                    .padding(8.dp)
+                    .alpha(0.28f)
+                    .clip(CircleShape)
+                    .background(Color(0xCC000000))
+                    .border(1.dp, Color.White.copy(alpha = 0.25f), CircleShape)
+                    .clickable {
+                        drawerTab = 0
+                        drawerOpen = true
+                        onRefreshRpgState()
+                    }
+                    .padding(horizontal = 9.dp, vertical = 5.dp)
             ) {
-                Surface(
-                    color = Color(0xBB070D1C),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .border(1.dp, WinPlayColors.PlasmaCyan.copy(alpha = 0.5f), CircleShape)
-                        .clickable {
-                            drawerTab = 0
-                            drawerOpen = !drawerOpen
-                            if (drawerOpen) onRefreshRpgState()
-                        }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Icon(Icons.Rounded.Menu, contentDescription = "Menu", tint = WinPlayColors.PlasmaCyan, modifier = Modifier.size(17.dp))
-                        if (perfProfile.showFpsHud) {
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "${fps} FPS",
-                                color = if (fps >= 45) WinPlayColors.NeonMint else WinPlayColors.CheatGold,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                        if (controllers.isNotEmpty()) {
-                            Spacer(Modifier.width(6.dp))
-                            Icon(Icons.Rounded.Gamepad, contentDescription = null, tint = WinPlayColors.NeonMint, modifier = Modifier.size(14.dp))
-                        }
-                    }
+                Icon(Icons.Rounded.Menu, contentDescription = "Menu", tint = Color.White, modifier = Modifier.size(14.dp))
+                if (perfProfile.showFpsHud) {
+                    Spacer(Modifier.width(5.dp))
+                    Text("${fps}fps", color = Color.White, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 }
+            }
 
-                // 1-Tap Gold Cheat Engine Pill
-                Surface(
-                    color = if (cheatProfile.masterEnabled) Color(0xDD2E1D00) else Color(0xBB070D1C),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .border(
-                            1.dp,
-                            if (cheatProfile.masterEnabled) WinPlayColors.CheatGold else WinPlayColors.CheatGold.copy(alpha = 0.45f),
-                            CircleShape
-                        )
-                        .clickable {
-                            drawerTab = 1
-                            drawerOpen = true
-                            onRefreshRpgState()
-                        }
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp)
-                    ) {
-                        Icon(Icons.Rounded.Bolt, contentDescription = "Cheats", tint = WinPlayColors.CheatGold, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            text = if (cheatProfile.masterEnabled) "CHEATS ON" else "CHEATS",
-                            color = WinPlayColors.CheatGold,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
+            // 2. Stealth Transparent Corner CHEAT Trigger (whisper-subtle in user-selected corner!)
+            val cheatCornerAlignment = when (cheatProfile.stealthCornerPosition.uppercase()) {
+                "TOP_LEFT" -> Alignment.TopStart
+                "BOTTOM_RIGHT" -> Alignment.BottomEnd
+                "BOTTOM_LEFT" -> Alignment.BottomStart
+                else -> Alignment.TopEnd
+            }
+            val cheatAlpha = cheatProfile.stealthCornerOpacity.coerceIn(0.06f, 0.85f)
+
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(cheatCornerAlignment)
+                    .padding(
+                        top = if (cheatProfile.stealthCornerPosition == "TOP_LEFT") 44.dp else 8.dp,
+                        start = 8.dp,
+                        end = 8.dp,
+                        bottom = 8.dp
+                    )
+                    .size(30.dp)
+                    .alpha(cheatAlpha)
+                    .clip(CircleShape)
+                    .background(Color(0xCC000000))
+                    .border(1.dp, if (cheatProfile.masterEnabled) WinPlayColors.StatusGold else Color.White.copy(alpha = 0.3f), CircleShape)
+                    .clickable {
+                        drawerTab = 1
+                        drawerOpen = true
+                        onRefreshRpgState()
                     }
-                }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = "Stealth Cheat Trigger",
+                    tint = if (cheatProfile.masterEnabled) WinPlayColors.StatusGold else Color.White,
+                    modifier = Modifier.size(15.dp)
+                )
             }
         }
 
-        // Slide-Out Aether Tools, Live Cheat Engine & Debugger Drawer
+        // Pure Black AMOLED Slide-Out Console Tools & Live Cheat Drawer
         AnimatedVisibility(
             visible = drawerOpen,
             enter = slideInHorizontally(initialOffsetX = { -it }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { -it }) + fadeOut(),
             modifier = Modifier.align(Alignment.CenterStart)
         ) {
-            AetherInGameDrawer(
+            AmoledInGameDrawer(
                 gameTitle = game.title,
                 activeModCount = activeModCount,
                 selectedTab = drawerTab,
@@ -858,7 +815,7 @@ private fun GameRunnerHostScreen(
 }
 
 @Composable
-private fun AetherInGameDrawer(
+private fun AmoledInGameDrawer(
     gameTitle: String,
     activeModCount: Int,
     selectedTab: Int,
@@ -883,149 +840,117 @@ private fun AetherInGameDrawer(
     onReload: () -> Unit,
     onExit: () -> Unit
 ) {
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxHeight()
-            .width(346.dp)
-            .background(
-                Brush.verticalGradient(listOf(Color(0xF6080E1E), Color(0xFA050812)))
-            )
-            .border(1.dp, WinPlayColors.PlasmaCyan.copy(alpha = 0.32f))
-            .padding(14.dp)
+            .width(332.dp)
+            .background(WinPlayColors.AmoledBlack)
+            .border(1.dp, WinPlayColors.HairlineBorder)
+            .padding(12.dp)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(gameTitle, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 1)
-                    Text(
-                        text = "AETHER ENGINE • $activeModCount MOD(S)",
-                        color = WinPlayColors.PlasmaCyan,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.sp
-                    )
-                }
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White)
-                }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(gameTitle, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, maxLines = 1)
+                Text("WinPlay Runtime • $activeModCount mod(s)", color = WinPlayColors.TextSecondary, fontSize = 10.5.sp)
             }
-
-            // Custom Sleek Drawer Tab Pills
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.padding(vertical = 8.dp)
-            ) {
-                item { WinPlayFilterPill("Controls", selectedTab == 0, { onSelectTab(0) }, WinPlayColors.PlasmaCyan) }
-                item { WinPlayFilterPill("Cheats", selectedTab == 1, { onSelectTab(1) }, WinPlayColors.CheatGold) }
-                item { WinPlayFilterPill("Inspector", selectedTab == 2, { onSelectTab(2) }, WinPlayColors.NeonMint) }
-                item { WinPlayFilterPill("Logs (${consoleLogs.size})", selectedTab == 3, { onSelectTab(3) }, WinPlayColors.CrimsonRose) }
+            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
             }
+        }
 
-            when (selectedTab) {
-                0 -> {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.weight(1f)) {
-                        item {
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.padding(vertical = 8.dp)
+        ) {
+            item { WinPlayFilterPill("Controls", selectedTab == 0, { onSelectTab(0) }) }
+            item { WinPlayFilterPill("Cheats", selectedTab == 1, { onSelectTab(1) }, WinPlayColors.StatusGold) }
+            item { WinPlayFilterPill("RAM", selectedTab == 2, { onSelectTab(2) }, WinPlayColors.StatusGreen) }
+            item { WinPlayFilterPill("Logs (${consoleLogs.size})", selectedTab == 3, { onSelectTab(3) }, WinPlayColors.StatusRed) }
+        }
+
+        when (selectedTab) {
+            0 -> {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                    item {
+                        WinPlayGroupedCard {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
-                                Text("On-Screen Touch Gamepad", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("On-Screen Buttons", color = Color.White, fontSize = 12.5.sp)
                                 WinPlayToggle(checked = touchLayout.enabled, onCheckedChange = onToggleTouchControls)
                             }
                         }
-                        item {
-                            WinPlayPlasmaButton("Visual Touch Layout Editor", onOpenLayoutEditor, Modifier.fillMaxWidth(), Icons.Rounded.Edit, PlasmaButtonStyle.GHOST, compact = true)
-                        }
-                        item {
-                            WinPlayPlasmaButton("Bluetooth / USB Controller Map", onOpenGamepadMapper, Modifier.fillMaxWidth(), Icons.Rounded.Gamepad, PlasmaButtonStyle.GHOST, compact = true)
-                        }
-                        item {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                WinPlayPlasmaButton("Screenshot", onCaptureScreenshot, Modifier.weight(1f), Icons.Rounded.CameraAlt, PlasmaButtonStyle.GHOST, compact = true)
-                                WinPlayPlasmaButton("Keyboard", onToggleSoftKeyboard, Modifier.weight(1f), Icons.Rounded.Keyboard, PlasmaButtonStyle.GHOST, compact = true)
-                            }
-                        }
-                        item {
-                            WinPlayPlasmaButton("Save ZIP Snapshot", onQuickSaveBackup, Modifier.fillMaxWidth(), Icons.Rounded.Save, PlasmaButtonStyle.EMERALD, compact = true)
-                        }
-                        item {
-                            Text("QUICK MACRO KEYS", color = WinPlayColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                            Spacer(Modifier.height(6.dp))
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                val macros = listOf("F5" to 116, "F9" to 120, "Esc" to 27, "Space" to 32, "Enter" to 13, "Ctrl" to 17)
-                                items(macros) { (label, code) ->
-                                    WinPlayFilterPill(label, false, { onQuickMacroKey(label, code) }, WinPlayColors.HyperViolet)
-                                }
-                            }
-                        }
-                        item {
-                            WinPlayPlasmaButton("Reload Game", onReload, Modifier.fillMaxWidth(), Icons.Rounded.Refresh, PlasmaButtonStyle.GHOST, compact = true)
+                    }
+                    item { WinPlayPlasmaButton("Adjust On-Screen Buttons", onOpenLayoutEditor, Modifier.fillMaxWidth(), Icons.Rounded.Edit, PlasmaButtonStyle.PRIMARY, compact = true) }
+                    item { WinPlayPlasmaButton("Physical Controller Map", onOpenGamepadMapper, Modifier.fillMaxWidth(), Icons.Rounded.Gamepad, PlasmaButtonStyle.GHOST, compact = true) }
+                    item {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            WinPlayPlasmaButton("Screenshot", onCaptureScreenshot, Modifier.weight(1f), Icons.Rounded.CameraAlt, PlasmaButtonStyle.GHOST, compact = true)
+                            WinPlayPlasmaButton("Keyboard", onToggleSoftKeyboard, Modifier.weight(1f), Icons.Rounded.Keyboard, PlasmaButtonStyle.GHOST, compact = true)
                         }
                     }
-                    HorizontalDivider(color = Color(0x22FFFFFF), modifier = Modifier.padding(vertical = 8.dp))
-                    WinPlayPlasmaButton("Exit to WinPlay Console", onExit, Modifier.fillMaxWidth(), Icons.Rounded.ExitToApp, PlasmaButtonStyle.DANGER, compact = true)
-                }
-
-                1 -> {
-                    LiveCheatDrawerTab(
-                        cheat = cheatProfile,
-                        onUpdate = onUpdateCheatProfile,
-                        onTriggerAction = onTriggerCheatAction,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                2 -> {
-                    LiveInspectorDrawerTab(
-                        rpgState = rpgState,
-                        onRefresh = onRefreshRpgState,
-                        onPatch = onPatchRpgState,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                3 -> {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.BugReport, contentDescription = null, tint = WinPlayColors.CheatGold, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Live Console / Tracebacks", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            }
-                            IconButton(onClick = onCopyLogs) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = WinPlayColors.PlasmaCyan, modifier = Modifier.size(18.dp))
+                    item { WinPlayPlasmaButton("Backup Save ZIP", onQuickSaveBackup, Modifier.fillMaxWidth(), Icons.Rounded.Save, PlasmaButtonStyle.GHOST, compact = true) }
+                    item {
+                        Text("QUICK KEYS", color = WinPlayColors.TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(5.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val macros = listOf("F5" to 116, "F9" to 120, "Esc" to 27, "Space" to 32, "Enter" to 13, "Ctrl" to 17)
+                            items(macros) { (label, code) ->
+                                WinPlayFilterPill(label, false, { onQuickMacroKey(label, code) })
                             }
                         }
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF04070E))
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (consoleLogs.isEmpty()) {
-                                item {
-                                    Text("No runtime warnings or crashes captured.", color = WinPlayColors.TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                                }
+                    }
+                    item { WinPlayPlasmaButton("Reload Game", onReload, Modifier.fillMaxWidth(), Icons.Rounded.Refresh, PlasmaButtonStyle.GHOST, compact = true) }
+                }
+                HorizontalDivider(color = WinPlayColors.HairlineBorder, modifier = Modifier.padding(vertical = 8.dp))
+                WinPlayPlasmaButton("Exit to Library", onExit, Modifier.fillMaxWidth(), Icons.Rounded.ExitToApp, PlasmaButtonStyle.DANGER, compact = true)
+            }
+
+            1 -> {
+                LiveCheatDrawerTab(cheatProfile, onUpdateCheatProfile, onTriggerCheatAction, Modifier.weight(1f))
+            }
+
+            2 -> {
+                LiveInspectorDrawerTab(rpgState, onRefreshRpgState, onPatchRpgState, Modifier.weight(1f))
+            }
+
+            3 -> {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.BugReport, contentDescription = null, tint = WinPlayColors.StatusGold, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Console & Tracebacks", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        IconButton(onClick = onCopyLogs, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = Color.White, modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(WinPlayColors.SurfaceLow)
+                            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (consoleLogs.isEmpty()) {
+                            item { Text("No warnings or crashes logged.", color = WinPlayColors.TextMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace) }
+                        }
+                        items(consoleLogs.asReversed()) { entry ->
+                            val tint = when (entry.level) {
+                                "CRASH", "ERROR" -> WinPlayColors.StatusRed
+                                "WARN" -> WinPlayColors.StatusGold
+                                else -> WinPlayColors.TextSecondary
                             }
-                            items(consoleLogs.asReversed()) { entry ->
-                                val tint = when (entry.level) {
-                                    "CRASH", "ERROR" -> WinPlayColors.CrimsonRose
-                                    "WARN" -> WinPlayColors.CheatGold
-                                    else -> WinPlayColors.TextSecondary
-                                }
-                                Text("[${entry.level}] ${entry.message}", color = tint, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                            }
+                            Text("[${entry.level}] ${entry.message}", color = tint, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }
@@ -1041,97 +966,56 @@ private fun LiveCheatDrawerTab(
     onTriggerAction: (String, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = modifier.fillMaxWidth()) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = modifier.fillMaxWidth()) {
         item {
-            WinPlayGlassCard(accentColor = WinPlayColors.CheatGold, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth().padding(12.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("MASTER CHEAT ENGINE", color = WinPlayColors.CheatGold, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
-                        Text("Activates real-time memory hooks", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
-                    }
-                    WinPlayToggle(
-                        checked = cheat.masterEnabled,
-                        onCheckedChange = { onUpdate(cheat.copy(masterEnabled = it)) },
-                        activeColor = WinPlayColors.CheatGold
-                    )
+            WinPlayGroupedCard {
+                DrawerCheatRow("Master Cheat Engine", "Activate live hooks", cheat.masterEnabled) {
+                    onUpdate(cheat.copy(masterEnabled = it))
+                }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Money Cheat (\$${cheat.moneyAmount})", "Lock cash & currency", cheat.moneyCheat) {
+                    onUpdate(cheat.copy(masterEnabled = true, moneyCheat = it))
+                }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Unlimited Life", "Infinite HP, MP & Energy", cheat.unlimitedLife) {
+                    onUpdate(cheat.copy(masterEnabled = true, unlimitedLife = it))
+                }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Unlimited Gold", "Lock gold at 9,999,999", cheat.unlimitedGold) {
+                    onUpdate(cheat.copy(masterEnabled = true, unlimitedGold = it))
+                }
+                WinPlayGroupDivider()
+                DrawerCheatRow("1-Hit Kill", "9,999,999 damage to foes", cheat.oneHitKill) {
+                    onUpdate(cheat.copy(masterEnabled = true, oneHitKill = it))
+                }
+                WinPlayGroupDivider()
+                DrawerCheatRow("No Encounters", "Skip random map battles", cheat.noEncounters) {
+                    onUpdate(cheat.copy(masterEnabled = true, noEncounters = it))
+                }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Walk Through Walls", "Disable collision walls", cheat.walkThroughWalls) {
+                    onUpdate(cheat.copy(masterEnabled = true, walkThroughWalls = it))
+                }
+                WinPlayGroupDivider()
+                DrawerCheatRow("Ren'Py Console & Skip", "Unlock dev console + skip", cheat.renpyDevConsole) {
+                    onUpdate(cheat.copy(masterEnabled = true, renpyDevConsole = it, renpyForceSkip = it))
                 }
             }
         }
-
         item {
-            DrawerCheatSwitch("Money Cheat (\$${cheat.moneyAmount})", "Lock / boost cash & currency", cheat.moneyCheat) {
-                onUpdate(cheat.copy(masterEnabled = true, moneyCheat = it))
-            }
-            Spacer(Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(100_000L to "100K", 999_999L to "999K", 9_999_999L to "9.9M").forEach { (amt, lbl) ->
-                    WinPlayFilterPill(
-                        label = "\$$lbl",
-                        selected = cheat.moneyAmount == amt,
-                        onClick = { onUpdate(cheat.copy(masterEnabled = true, moneyCheat = true, moneyAmount = amt)) },
-                        accentColor = WinPlayColors.CheatGold
-                    )
-                }
-            }
-        }
-
-        item {
-            DrawerCheatSwitch("Unlimited Life (God Mode)", "Infinite HP, MP, TP & Energy — blocks damage", cheat.unlimitedLife) {
-                onUpdate(cheat.copy(masterEnabled = true, unlimitedLife = it))
-            }
-        }
-        item {
-            DrawerCheatSwitch("Unlimited Gold", "Locks Gold & Coins at 9,999,999 permanently", cheat.unlimitedGold) {
-                onUpdate(cheat.copy(masterEnabled = true, unlimitedGold = it))
-            }
-        }
-        item {
-            DrawerCheatSwitch("1-Hit Kill", "Instant 9,999,999 damage to all enemies", cheat.oneHitKill) {
-                onUpdate(cheat.copy(masterEnabled = true, oneHitKill = it))
-            }
-        }
-        item {
-            DrawerCheatSwitch("No Random Encounters", "Explore dungeons freely without random battles", cheat.noEncounters) {
-                onUpdate(cheat.copy(masterEnabled = true, noEncounters = it))
-            }
-        }
-        item {
-            DrawerCheatSwitch("Walk Through Walls (Noclip)", "Pass through obstacles & locked boundaries", cheat.walkThroughWalls) {
-                onUpdate(cheat.copy(masterEnabled = true, walkThroughWalls = it))
-            }
-        }
-        item {
-            DrawerCheatSwitch("Ren'Py Dev Console & Force Skip", "Unlocks developer tools & skip unseen dialogue", cheat.renpyDevConsole) {
-                onUpdate(cheat.copy(masterEnabled = true, renpyDevConsole = it, renpyForceSkip = it))
-            }
-        }
-        item {
-            Text("GAME SPEEDHACK", color = WinPlayColors.CheatGold, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(1.0f, 2.0f, 3.0f, 4.0f).forEach { spd ->
-                    WinPlayFilterPill(
-                        label = "${spd.toInt()}x",
-                        selected = cheat.speedMultiplier == spd,
-                        onClick = { onUpdate(cheat.copy(masterEnabled = true, speedMultiplier = spd)) },
-                        accentColor = WinPlayColors.CheatGold
-                    )
+                    WinPlayFilterPill("${spd.toInt()}x", cheat.speedMultiplier == spd, {
+                        onUpdate(cheat.copy(masterEnabled = true, speedMultiplier = spd))
+                    }, WinPlayColors.StatusGold)
                 }
             }
         }
-
         item {
-            Spacer(Modifier.height(4.dp))
-            Text("INSTANT 1-TAP INJECTIONS", color = WinPlayColors.PlasmaCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-            Spacer(Modifier.height(6.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 WinPlayPlasmaButton("Inject \$${cheat.moneyAmount} Now", { onTriggerAction("inject_money", cheat.moneyAmount) }, Modifier.fillMaxWidth(), Icons.Rounded.MonetizationOn, PlasmaButtonStyle.GOLD, compact = true)
-                WinPlayPlasmaButton("Full Party Heal & Max Energy", { onTriggerAction("heal_all", 0L) }, Modifier.fillMaxWidth(), Icons.Rounded.Favorite, PlasmaButtonStyle.EMERALD, compact = true)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WinPlayPlasmaButton("Full Party Heal", { onTriggerAction("heal_all", 0L) }, Modifier.fillMaxWidth(), Icons.Rounded.Favorite, PlasmaButtonStyle.EMERALD, compact = true)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     WinPlayPlasmaButton("Max Lv 99", { onTriggerAction("max_level_all", 0L) }, Modifier.weight(1f), null, PlasmaButtonStyle.GHOST, compact = true)
                     WinPlayPlasmaButton("All Items x99", { onTriggerAction("unlock_all_items", 0L) }, Modifier.weight(1f), null, PlasmaButtonStyle.GHOST, compact = true)
                 }
@@ -1141,17 +1025,17 @@ private fun LiveCheatDrawerTab(
 }
 
 @Composable
-private fun DrawerCheatSwitch(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun DrawerCheatRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-            Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 10.5.sp)
+            Text(title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 12.5.sp)
+            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 10.sp)
         }
-        WinPlayToggle(checked = checked, onCheckedChange = onChange, activeColor = WinPlayColors.CheatGold)
+        WinPlayToggle(checked = checked, onCheckedChange = onChange, activeColor = WinPlayColors.StatusGold)
     }
 }
 
@@ -1163,92 +1047,55 @@ private fun LiveInspectorDrawerTab(
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth()
-        ) {
+        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Tune, contentDescription = null, tint = WinPlayColors.NeonMint, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.Tune, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(15.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (rpgState.detected) "${rpgState.engine} Live RAM" else "Variable Scanner",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(if (rpgState.detected) "${rpgState.engine} RAM" else "Variable Scanner", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
-            IconButton(onClick = onRefresh) {
-                Icon(Icons.Rounded.Refresh, contentDescription = "Scan", tint = WinPlayColors.PlasmaCyan, modifier = Modifier.size(18.dp))
+            IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Rounded.Refresh, contentDescription = "Scan", tint = Color.White, modifier = Modifier.size(16.dp))
             }
         }
-
         if (!rpgState.detected) {
-            Text(
-                text = "Start or load a save inside RPG Maker MV/MZ or Ren'Py, then tap Scan to edit switches, variables, and Ren'Py store values live.",
-                color = WinPlayColors.TextSecondary,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 8.dp)
-            )
+            Text("Start or load a save inside RPG Maker or Ren'Py, then tap Refresh to edit live variables.", color = WinPlayColors.TextSecondary, fontSize = 11.5.sp, modifier = Modifier.padding(top = 6.dp))
             return
         }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-            if (rpgState.partyNames.isNotEmpty()) {
-                item {
-                    Text(rpgState.partyNames.joinToString(" | "), color = WinPlayColors.NeonMint, fontSize = 11.sp)
-                }
-            }
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.weight(1f)) {
             if (rpgState.renpyNumericVars.isNotEmpty()) {
-                item { Text("REN'PY STORE VARIABLES", color = WinPlayColors.CheatGold, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                item { Text("REN'PY STORE", color = WinPlayColors.StatusGold, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
                 items(rpgState.renpyNumericVars.entries.toList()) { (k, v) ->
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(k, color = Color.White, fontSize = 11.5.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(v, color = WinPlayColors.CheatGold, fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, modifier = Modifier.padding(end = 6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(k, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                        Text(v, color = WinPlayColors.StatusGold, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
                         WinPlayFilterPill("+10K", false, {
                             val next = (v.toDoubleOrNull()?.toLong() ?: 0L) + 10_000L
                             onPatch("renpy_var", k, next.toString())
-                        }, WinPlayColors.CheatGold)
+                        }, WinPlayColors.StatusGold)
                     }
                 }
             }
             if (rpgState.switches.isNotEmpty()) {
-                item { Text("RPG MAKER SWITCHES", color = WinPlayColors.PlasmaCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                item { Text("SWITCHES", color = WinPlayColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
                 items(rpgState.switches.entries.toList()) { (label, value) ->
                     val id = label.substringBefore(':').filter { it.isDigit() }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(label, color = Color(0xFFE2E8F0), fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                        WinPlayToggle(
-                            checked = value,
-                            onCheckedChange = { next -> if (id.isNotBlank()) onPatch("switch", id, next.toString()) },
-                            activeColor = WinPlayColors.NeonMint
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(label, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                        WinPlayToggle(checked = value, onCheckedChange = { next -> if (id.isNotBlank()) onPatch("switch", id, next.toString()) }, activeColor = WinPlayColors.StatusGreen)
                     }
                 }
             }
             if (rpgState.variables.isNotEmpty()) {
-                item { Text("RPG MAKER VARIABLES", color = WinPlayColors.PlasmaCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                item { Text("VARIABLES", color = WinPlayColors.TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold) }
                 items(rpgState.variables.entries.toList()) { (label, value) ->
                     val id = label.substringBefore(':').filter { it.isDigit() }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(label, color = Color(0xFFE2E8F0), fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
-                        Text(value, color = WinPlayColors.CheatGold, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(label, color = Color.White, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 1)
+                        Text(value, color = WinPlayColors.StatusGold, fontFamily = FontFamily.Monospace, fontSize = 11.sp, modifier = Modifier.padding(end = 6.dp))
                         WinPlayFilterPill("+100", false, {
                             val next = (value.toIntOrNull() ?: 0) + 100
                             if (id.isNotBlank()) onPatch("variable", id, next.toString())
-                        }, WinPlayColors.PlasmaCyan)
+                        })
                     }
                 }
             }

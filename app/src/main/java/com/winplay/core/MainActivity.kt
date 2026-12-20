@@ -39,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.winplay.core.audit.AuditFixAction
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.data.db.SaveSnapshotEntity
 import com.winplay.core.plugin.InstalledPluginInfo
@@ -48,6 +49,7 @@ import com.winplay.core.runtime.GameRunnerActivity
 import com.winplay.core.scanner.EngineType
 import com.winplay.core.scanner.ExecutionBackend
 import com.winplay.core.ui.WinPlayViewModel
+import com.winplay.core.ui.components.BugAuditDialog
 import com.winplay.core.ui.components.DockDestination
 import com.winplay.core.ui.components.WinPlayAtmosphericCanvas
 import com.winplay.core.ui.components.WinPlayFloatingDock
@@ -138,7 +140,7 @@ class MainActivity : ComponentActivity() {
                 darkTheme = settings.darkTheme,
                 dynamicColor = settings.dynamicMaterialYou
             ) {
-                AetherConsoleRootShell(
+                AmoledConsoleRootShell(
                     viewModel = viewModel,
                     gamepadMonitor = gamepadMonitor,
                     hasAllFilesAccess = hasAllFilesAccessState.value,
@@ -201,9 +203,7 @@ class MainActivity : ComponentActivity() {
         val engine = EngineType.byId(game.engineTypeId)
         val settings = viewModel.settings.value
 
-        // 1. Built-In Web Engine OR Downloaded In-App Ren'Py 8/7 WASM Runtime Pack!
         if (viewModel.canLaunchInAppEngine(game)) {
-            // Optional external Flash APK override if user toggled it
             if (engine == EngineType.FLASH_SWF && settings.preferExternalFlashPlugin && !openLayoutEditor && !openCheatsDrawer) {
                 val extFlash = viewModel.findInstalledPluginFor(game)
                 if (extFlash != null && !extFlash.isInAppRuntimePack) {
@@ -218,23 +218,21 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // 2. External Plugin APK or Companion Native Engine App
         if (engine.backend == ExecutionBackend.EXTERNAL_PLUGIN) {
             val installed = viewModel.findInstalledPluginFor(game)
             if (installed != null) {
                 launchPluginOrCompanion(game, installed)
             } else {
-                viewModel.showStatus("Tap Plugin Hub to download ${engine.displayName} directly in-app!")
+                viewModel.showStatus("Open Hub to install ${engine.displayName} directly in-app.")
             }
             return
         }
 
-        // 3. Windows PE .exe Handoff
         val containers = viewModel.windowsContainers.value
         if (containers.isNotEmpty()) {
             viewModel.launchWindowsHandoff(containers.first().packageName, game)
         } else {
-            viewModel.showStatus("Install Winlator, GameHub, or Mobox to launch Windows .exe games.")
+            viewModel.showStatus("Install Winlator, GameHub, or Mobox to run Windows .exe games.")
         }
     }
 
@@ -246,9 +244,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             val intent = viewModel.buildExternalPluginIntent(game, plugin)
             activePluginSessionGame = game.id to game.engineTypeId
-            runCatching {
-                pluginSessionLauncher.launch(intent)
-            }.onFailure { err ->
+            runCatching { pluginSessionLauncher.launch(intent) }.onFailure { err ->
                 activePluginSessionGame = null
                 viewModel.showStatus("Could not launch ${plugin.displayName}: ${err.message}")
             }
@@ -277,7 +273,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun AetherConsoleRootShell(
+private fun AmoledConsoleRootShell(
     viewModel: WinPlayViewModel,
     gamepadMonitor: ConnectedGamepadMonitor,
     hasAllFilesAccess: Boolean,
@@ -305,28 +301,28 @@ private fun AetherConsoleRootShell(
     val allMods by viewModel.allMods.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val statusMsg by viewModel.statusMessage.collectAsState()
+    val auditReport by viewModel.auditReport.collectAsState()
+    val auditRunning by viewModel.auditRunning.collectAsState()
     val controllers by gamepadMonitor.controllers.collectAsState()
 
     var currentTab by remember { mutableIntStateOf(0) }
     var selectedGameId by remember { mutableStateOf<String?>(null) }
 
-    // Auto-dismiss sleek top toast after 4.2s
     LaunchedEffect(statusMsg) {
         if (!statusMsg.isNullOrBlank()) {
-            delay(4200L)
+            delay(4000L)
             viewModel.clearStatusMessage()
         }
     }
 
-    // Handle completed direct in-app Runtime Pack installs & APK installs!
     LaunchedEffect(downloadState) {
         when (val st = downloadState) {
             is PluginDownloadState.InstalledRuntimePackReady -> {
-                viewModel.showStatus("${st.displayName} installed & ready! (SHA256 ${st.sha256Short})")
+                viewModel.showStatus("${st.displayName} installed & ready.")
                 viewModel.resetDownloadState()
             }
             is PluginDownloadState.ReadyToInstallApk -> {
-                viewModel.showStatus("Verified APK (SHA256 ${st.sha256Short}) — launching installer...")
+                viewModel.showStatus("Verified APK — launching Android installer...")
                 onInstallApk(st.apkFile)
                 viewModel.resetDownloadState()
             }
@@ -340,30 +336,26 @@ private fun AetherConsoleRootShell(
 
     val destinations = remember {
         listOf(
-            DockDestination(0, "Library", Icons.Rounded.SportsEsports, WinPlayColors.PlasmaCyan),
-            DockDestination(1, "Hub", Icons.Rounded.Extension, WinPlayColors.HyperViolet),
-            DockDestination(2, "Cheats", Icons.Rounded.Bolt, WinPlayColors.CheatGold),
-            DockDestination(3, "Vault", Icons.Rounded.Inventory2, WinPlayColors.NeonMint),
-            DockDestination(4, "Config", Icons.Rounded.Settings, WinPlayColors.ElectricBlue)
+            DockDestination(0, "Library", Icons.Rounded.SportsEsports, WinPlayColors.AccentWhite),
+            DockDestination(1, "Engines", Icons.Rounded.Extension, WinPlayColors.AccentWhite),
+            DockDestination(2, "Cheats", Icons.Rounded.Bolt, WinPlayColors.StatusGold),
+            DockDestination(3, "Vault", Icons.Rounded.Inventory2, WinPlayColors.AccentWhite),
+            DockDestination(4, "Settings", Icons.Rounded.Settings, WinPlayColors.AccentWhite)
         )
     }
 
     val activeDetailGame = selectedGameId?.let { id -> games.firstOrNull { it.id == id } }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 1. Live GPU Atmospheric Obsidian Plasma Canvas
-        WinPlayAtmosphericCanvas(
-            animate = settings.ambientAnimations,
-            darkTheme = settings.darkTheme
-        )
+        WinPlayAtmosphericCanvas(animate = settings.ambientAnimations, darkTheme = settings.darkTheme)
 
-        // 2. Smooth Animated Screen Router (Zero Nested Scaffolds!)
         AnimatedContent(
             targetState = activeDetailGame?.id ?: "tab_$currentTab",
             transitionSpec = {
-                fadeIn(tween(240)) togetherWith fadeOut(tween(180))
+                val dur = if (settings.ambientAnimations) 200 else 0
+                fadeIn(tween(dur)) togetherWith fadeOut(tween(dur))
             },
-            label = "screen_router"
+            label = "amoled_router"
         ) { target ->
             if (activeDetailGame != null && target == activeDetailGame.id) {
                 val mods by viewModel.observeModsForGame(activeDetailGame.id).collectAsState(initial = emptyList())
@@ -381,17 +373,19 @@ private fun AetherConsoleRootShell(
                     windowsContainers = windowsContainers,
                     onBack = { selectedGameId = null },
                     onPlay = { openCheats -> onLaunchGame(activeDetailGame, false, openCheats) },
+                    onRunBugAudit = viewModel::runBugAudit,
                     onDownloadRecommendedPlugin = { entry ->
                         viewModel.downloadPlugin(entry)
                         selectedGameId = null
                         currentTab = 1
                     },
-                    onOpenPluginHub = {
-                        selectedGameId = null
-                        currentTab = 1
-                    },
+                    onOpenPluginHub = { selectedGameId = null; currentTab = 1 },
                     onLaunchWindowsContainer = { pkg -> viewModel.launchWindowsHandoff(pkg, activeDetailGame) },
                     onOpenVisualLayoutEditor = { onLaunchGame(activeDetailGame, true, false) },
+                    onSaveTouchLayout = { layout ->
+                        viewModel.updateTouchLayout(activeDetailGame.id, layout)
+                        viewModel.showStatus("Button layout saved")
+                    },
                     onPickCustomCover = { onPickCustomCover(activeDetailGame.id) },
                     onRenameTitle = { newName -> viewModel.updateGameTitle(activeDetailGame, newName) },
                     onSaveGamepadProfile = { prof -> viewModel.updateGamepadProfile(activeDetailGame.id, prof) },
@@ -408,10 +402,7 @@ private fun AetherConsoleRootShell(
                     onImportSaveZip = { onPickImportSaveZip(activeDetailGame) },
                     onDeleteSnapshot = { s -> viewModel.deleteSnapshot(s) },
                     onClearCrashLogs = { viewModel.clearCrashLogs(activeDetailGame.id) },
-                    onDeleteGame = {
-                        viewModel.deleteGame(activeDetailGame.id)
-                        selectedGameId = null
-                    }
+                    onDeleteGame = { viewModel.deleteGame(activeDetailGame.id); selectedGameId = null }
                 )
             } else {
                 when (currentTab) {
@@ -428,6 +419,7 @@ private fun AetherConsoleRootShell(
                         onToggleGridView = viewModel::setLibraryGridView,
                         onSortModeChange = viewModel::setLibrarySortMode,
                         onRequestAllFilesAccess = onRequestAllFilesAccess,
+                        onRunBugAudit = viewModel::runBugAudit,
                         onPickSingleGameFolder = onPickSingleGameFolder,
                         onPickLibraryParentFolder = onPickLibraryParentFolder,
                         onPickZipArchive = onPickZipArchive,
@@ -468,8 +460,10 @@ private fun AetherConsoleRootShell(
                     4 -> SettingsScreen(
                         settings = settings,
                         hasAllFilesAccess = hasAllFilesAccess,
+                        auditRunning = auditRunning,
                         connectedControllers = controllers,
                         windowsContainers = windowsContainers,
+                        onRunBugAudit = viewModel::runBugAudit,
                         onRequestAllFilesAccess = onRequestAllFilesAccess,
                         onDarkThemeChange = viewModel::setDarkTheme,
                         onDynamicMaterialYouChange = viewModel::setDynamicMaterialYou,
@@ -483,7 +477,6 @@ private fun AetherConsoleRootShell(
             }
         }
 
-        // 3. Detached Floating Console Dock (smoothly hides inside GameDetail)
         AnimatedVisibility(
             visible = activeDetailGame == null,
             enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
@@ -497,11 +490,37 @@ private fun AetherConsoleRootShell(
             )
         }
 
-        // 4. Non-Overlapping Top Neo-Glass Status Toast
         WinPlayTopToast(
             message = statusMsg,
             onDismiss = viewModel::clearStatusMessage,
             modifier = Modifier.align(Alignment.TopCenter)
         )
+
+        // Bug Audit Results Modal
+        auditReport?.let { report ->
+            BugAuditDialog(
+                report = report,
+                isRunning = auditRunning,
+                onReRun = viewModel::runBugAudit,
+                onDismiss = viewModel::dismissAuditReport,
+                onFixAction = { action ->
+                    when (action) {
+                        AuditFixAction.GRANT_ALL_FILES -> {
+                            viewModel.dismissAuditReport()
+                            onRequestAllFilesAccess()
+                        }
+                        AuditFixAction.OPEN_PLUGIN_HUB -> {
+                            viewModel.dismissAuditReport()
+                            selectedGameId = null
+                            currentTab = 1
+                        }
+                        AuditFixAction.CLEAN_BROKEN_SAVES -> viewModel.cleanBrokenSaves()
+                        AuditFixAction.DISABLE_MISSING_MODS -> viewModel.disableMissingMods()
+                        AuditFixAction.NONE -> Unit
+                    }
+                },
+                onCopiedReport = { viewModel.showStatus("Copied full bug audit report to clipboard") }
+            )
+        }
     }
 }

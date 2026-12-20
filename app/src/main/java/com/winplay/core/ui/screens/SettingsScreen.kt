@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,7 +45,8 @@ import com.winplay.core.scanner.EngineType
 import com.winplay.core.scanner.ExecutionBackend
 import com.winplay.core.ui.components.PlasmaButtonStyle
 import com.winplay.core.ui.components.WinPlayAnimatedProgressBar
-import com.winplay.core.ui.components.WinPlayGlassCard
+import com.winplay.core.ui.components.WinPlayGroupDivider
+import com.winplay.core.ui.components.WinPlayGroupedCard
 import com.winplay.core.ui.components.WinPlayPlasmaButton
 import com.winplay.core.ui.components.WinPlaySectionHeader
 import com.winplay.core.ui.components.WinPlayToggle
@@ -54,8 +57,10 @@ import com.winplay.core.ui.theme.formatByteSize
 fun SettingsScreen(
     settings: WinPlayAppSettings,
     hasAllFilesAccess: Boolean,
+    auditRunning: Boolean,
     connectedControllers: List<ConnectedControllerInfo>,
     windowsContainers: List<WindowsContainerApp>,
+    onRunBugAudit: () -> Unit,
     onRequestAllFilesAccess: () -> Unit,
     onDarkThemeChange: (Boolean) -> Unit,
     onDynamicMaterialYouChange: (Boolean) -> Unit,
@@ -82,7 +87,7 @@ fun SettingsScreen(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 124.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier
             .fillMaxSize()
@@ -90,50 +95,41 @@ fun SettingsScreen(
     ) {
         item {
             WinPlaySectionHeader(
-                eyebrow = "WinPlay Core v${BuildConfig.VERSION_NAME}",
-                title = "System Config",
-                accent = WinPlayColors.PlasmaCyan
+                eyebrow = "WinPlay v${BuildConfig.VERSION_NAME} • Pure AMOLED",
+                title = "Settings"
             )
         }
 
-        // Hardware Telemetry & Diagnostics Card
+        // Built-In System & Game Bug Auditor
         item {
-            WinPlayGlassCard(accentColor = WinPlayColors.PlasmaCyan, cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("DEVICE TELEMETRY", color = WinPlayColors.PlasmaCyan, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
+            WinPlayGroupedCard(title = "Diagnostics & Bug Auditor") {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = "ABI: ${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"} • ${Runtime.getRuntime().availableProcessors()} Cores • Free Storage: ${formatByteSize(freeStorageBytes)}",
+                        "Scan permissions, Ren'Py/RPG Maker folder integrity, downloaded runtimes, WebView WASM support, mods, save ZIPs, and crash logs to detect bugs with 1-tap fixes.",
                         color = WinPlayColors.TextSecondary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp
+                        fontSize = 11.5.sp
                     )
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("RAM Load", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
-                        Text("${formatByteSize(memInfo.totalMem - memInfo.availMem)} / ${formatByteSize(memInfo.totalMem)}", color = WinPlayColors.NeonMint, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                    }
-                    WinPlayAnimatedProgressBar(progress = ramUsedFraction, accent = WinPlayColors.NeonMint)
+                    WinPlayPlasmaButton(
+                        text = if (auditRunning) "Running Bug Audit..." else "Run Full Bug Audit",
+                        onClick = onRunBugAudit,
+                        icon = Icons.Rounded.BugReport,
+                        style = PlasmaButtonStyle.PRIMARY,
+                        enabled = !auditRunning,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
 
-        // Storage & POSIX Bridge
+        // Storage & POSIX Permission
         item {
-            WinPlayGlassCard(accentColor = if (hasAllFilesAccess) WinPlayColors.NeonMint else WinPlayColors.CheatGold, cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("STORAGE & POSIX BRIDGE", color = WinPlayColors.NeonMint, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
+            WinPlayGroupedCard(title = "Storage & Permissions") {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (hasAllFilesAccess) {
-                            "All Files Access GRANTED — high-speed direct POSIX scanning & zero-copy asset streaming active."
-                        } else {
-                            "Grant All Files Access so WinPlay can scan large game directories instantaneously."
-                        },
-                        color = if (hasAllFilesAccess) WinPlayColors.NeonMint else WinPlayColors.CheatGold,
+                        text = if (hasAllFilesAccess) "All Files Access granted — direct POSIX scanning active."
+                        else "All Files Access not granted — required for fast Ren'Py & RPG Maker folder access.",
+                        color = if (hasAllFilesAccess) WinPlayColors.StatusGreen else WinPlayColors.StatusGold,
                         fontSize = 12.sp
                     )
                     WinPlayPlasmaButton(
@@ -147,37 +143,64 @@ fun SettingsScreen(
             }
         }
 
-        // Aether Interface & Runtime Toggles
+        // Connected Interface & Engine Toggles
         item {
-            WinPlayGlassCard(accentColor = WinPlayColors.HyperViolet, cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("AETHER CONSOLE & ENGINE DEFAULTS", color = WinPlayColors.HyperViolet, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
-                    AetherSettingRow("Obsidian Dark Console Mode", settings.darkTheme, WinPlayColors.PlasmaCyan, onDarkThemeChange)
-                    AetherSettingRow("Ambient Aurora Animations", settings.ambientAnimations, WinPlayColors.HyperViolet, onAmbientAnimationsChange)
-                    AetherSettingRow("Dynamic Material You Palette", settings.dynamicMaterialYou, WinPlayColors.NeonMint, onDynamicMaterialYouChange)
-                    AetherSettingRow("Default Real-Time FPS HUD", settings.defaultShowFpsHud, WinPlayColors.PlasmaCyan, onDefaultFpsHudChange)
-                    AetherSettingRow("Auto-Backup Saves Before Launch", settings.autoBackupSavesOnLaunch, WinPlayColors.NeonMint, onAutoBackupChange)
-                    AetherSettingRow("Prefer External Flash APK over Built-in Pack", settings.preferExternalFlashPlugin, WinPlayColors.CheatGold, onPreferExternalFlashChange)
+            WinPlayGroupedCard(title = "Interface & Runtime") {
+                AmoledSettingRow("Pure Black AMOLED Theme", settings.darkTheme, onDarkThemeChange)
+                WinPlayGroupDivider()
+                AmoledSettingRow("Dynamic Material You Accents", settings.dynamicMaterialYou, onDynamicMaterialYouChange)
+                WinPlayGroupDivider()
+                AmoledSettingRow("Smooth UI Motion Transitions", settings.ambientAnimations, onAmbientAnimationsChange)
+                WinPlayGroupDivider()
+                AmoledSettingRow("Show Minimal FPS Counter In-Game", settings.defaultShowFpsHud, onDefaultFpsHudChange)
+                WinPlayGroupDivider()
+                AmoledSettingRow("Auto-Backup Saves Before Launch", settings.autoBackupSavesOnLaunch, onAutoBackupChange)
+                WinPlayGroupDivider()
+                AmoledSettingRow("Prefer External Flash APK over Built-in Pack", settings.preferExternalFlashPlugin, onPreferExternalFlashChange)
+            }
+        }
+
+        // Device Hardware Telemetry
+        item {
+            WinPlayGroupedCard(title = "Hardware Telemetry") {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("${Build.MANUFACTURER} ${Build.MODEL} • Android ${Build.VERSION.RELEASE}", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Text(
+                        "ABI: ${Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"} • ${Runtime.getRuntime().availableProcessors()} Cores • Free: ${formatByteSize(freeStorageBytes)}",
+                        color = WinPlayColors.TextSecondary,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("Memory", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+                        Text("${formatByteSize(memInfo.totalMem - memInfo.availMem)} / ${formatByteSize(memInfo.totalMem)}", color = Color.White, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
+                    }
+                    WinPlayAnimatedProgressBar(progress = ramUsedFraction, accent = WinPlayColors.AccentWhite)
                 }
             }
         }
 
-        // Plugin Hub Manifest Source
+        // Plugin Hub Catalog URL
         item {
-            WinPlayGlassCard(accentColor = WinPlayColors.PlasmaCyan, cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("PLUGIN HUB MANIFEST SOURCE", color = WinPlayColors.PlasmaCyan, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
+            WinPlayGroupedCard(title = "Plugin Hub Source") {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = hubUrlDraft,
                         onValueChange = { hubUrlDraft = it },
-                        label = { Text("Direct Catalog JSON URL") },
+                        label = { Text("Manifest JSON URL", fontSize = 11.sp) },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = WinPlayColors.HairlineStrong,
+                            unfocusedBorderColor = WinPlayColors.HairlineBorder,
+                            focusedContainerColor = WinPlayColors.AmoledBlack,
+                            unfocusedContainerColor = WinPlayColors.AmoledBlack
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WinPlayPlasmaButton("Save & Sync", { onSaveHubUrl(hubUrlDraft) }, Modifier.weight(1f), Icons.Rounded.Refresh, PlasmaButtonStyle.PRIMARY, compact = true)
-                        WinPlayPlasmaButton("Official", {
+                        WinPlayPlasmaButton("Sync", { onSaveHubUrl(hubUrlDraft) }, Modifier.weight(1f), Icons.Rounded.Refresh, PlasmaButtonStyle.PRIMARY, compact = true)
+                        WinPlayPlasmaButton("Reset", {
                             hubUrlDraft = WinPlayAppSettings.DEFAULT_HUB_URL
                             onSaveHubUrl(WinPlayAppSettings.DEFAULT_HUB_URL)
                         }, style = PlasmaButtonStyle.GHOST, compact = true)
@@ -186,44 +209,33 @@ fun SettingsScreen(
             }
         }
 
-        // Controllers & Windows Containers
+        // Connected Gamepads & Engine Matrix
         item {
-            WinPlayGlassCard(accentColor = WinPlayColors.NeonMint, cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("HARDWARE CONTROLLERS & WINDOWS HANDOFF", color = WinPlayColors.NeonMint, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
-                    if (connectedControllers.isEmpty()) {
-                        Text("No Bluetooth / USB gamepads connected. Connect Xbox, DualSense, Switch Pro, or HID controllers for instant plug-and-play.", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
-                    } else {
-                        connectedControllers.forEach { c ->
-                            Text("• ${c.name} (VID:0x${c.vendorId.toString(16)})", color = WinPlayColors.NeonMint, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
+            WinPlayGroupedCard(title = "Controllers & Engines") {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = if (windowsContainers.isEmpty()) "Windows Containers: None installed (Winlator / GameHub / Mobox)"
-                        else "Detected Containers: ${windowsContainers.joinToString { it.displayName }}",
+                        if (connectedControllers.isEmpty()) "Controllers: None connected (Xbox / DualSense / Switch / HID supported)"
+                        else "Connected: ${connectedControllers.joinToString { it.name }}",
+                        color = if (connectedControllers.isEmpty()) WinPlayColors.TextSecondary else WinPlayColors.StatusGreen,
+                        fontSize = 11.5.sp
+                    )
+                    Text(
+                        if (windowsContainers.isEmpty()) "Windows Containers: None detected (Winlator / GameHub / Mobox)"
+                        else "Windows Containers: ${windowsContainers.joinToString { it.displayName }}",
                         color = WinPlayColors.TextSecondary,
                         fontSize = 11.5.sp
                     )
-                }
-            }
-        }
-
-        // 9-Family Engine Compatibility Matrix
-        item {
-            WinPlayGlassCard(accentColor = WinPlayColors.RimSubtle, cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("SUPPORTED ENGINE MATRIX (9 FAMILIES)", color = WinPlayColors.PlasmaCyan, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
+                    Spacer(Modifier.height(4.dp))
                     EngineType.entries.forEach { e ->
                         val tag = when {
                             e == EngineType.RENPY_8 || e == EngineType.RENPY_7 -> "In-App Pack / APK"
-                            e.backend == ExecutionBackend.BUILTIN_WEBVIEW -> "Built-In Core"
-                            e.backend == ExecutionBackend.EXTERNAL_PLUGIN -> "Direct Hub APK"
-                            else -> "Container Handoff"
+                            e.backend == ExecutionBackend.BUILTIN_WEBVIEW -> "Built-In"
+                            e.backend == ExecutionBackend.EXTERNAL_PLUGIN -> "Hub APK"
+                            else -> "Handoff"
                         }
                         Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text(e.displayName, color = Color.White, fontSize = 12.sp)
-                            Text(tag, color = Color(e.accentHex), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(e.displayName, color = Color.White, fontSize = 11.5.sp)
+                            Text(tag, color = WinPlayColors.TextSecondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
                 }
@@ -233,13 +245,13 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun AetherSettingRow(label: String, checked: Boolean, accent: Color, onChange: (Boolean) -> Unit) {
+private fun AmoledSettingRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)
     ) {
-        Text(label, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(end = 10.dp))
-        WinPlayToggle(checked = checked, onCheckedChange = onChange, activeColor = accent)
+        Text(label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 10.dp))
+        WinPlayToggle(checked = checked, onCheckedChange = onChange)
     }
 }

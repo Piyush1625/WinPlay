@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -60,7 +59,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -80,8 +78,11 @@ import com.winplay.core.scanner.EngineType
 import com.winplay.core.scanner.ExecutionBackend
 import com.winplay.core.ui.components.GamepadMapperDialog
 import com.winplay.core.ui.components.PlasmaButtonStyle
+import com.winplay.core.ui.components.TouchLayoutPreviewDialog
 import com.winplay.core.ui.components.WinPlayFilterPill
 import com.winplay.core.ui.components.WinPlayGlassCard
+import com.winplay.core.ui.components.WinPlayGroupDivider
+import com.winplay.core.ui.components.WinPlayGroupedCard
 import com.winplay.core.ui.components.WinPlayPlasmaButton
 import com.winplay.core.ui.components.WinPlayProceduralCover
 import com.winplay.core.ui.components.WinPlayToggle
@@ -93,6 +94,7 @@ import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayPerformanceProfile
 import com.winplay.sdk.WinPlayPluginCatalogEntry
+import com.winplay.sdk.WinPlayTouchLayout
 import java.io.File
 
 @Composable
@@ -107,10 +109,12 @@ fun GameDetailScreen(
     windowsContainers: List<WindowsContainerApp>,
     onBack: () -> Unit,
     onPlay: (openCheats: Boolean) -> Unit,
+    onRunBugAudit: () -> Unit,
     onDownloadRecommendedPlugin: (WinPlayPluginCatalogEntry) -> Unit,
     onOpenPluginHub: () -> Unit,
     onLaunchWindowsContainer: (String) -> Unit,
     onOpenVisualLayoutEditor: () -> Unit,
+    onSaveTouchLayout: (WinPlayTouchLayout) -> Unit,
     onPickCustomCover: () -> Unit,
     onRenameTitle: (String) -> Unit,
     onSaveGamepadProfile: (WinPlayGamepadProfile) -> Unit,
@@ -133,6 +137,7 @@ fun GameDetailScreen(
     val accent = Color(engine.accentHex)
     var selectedTab by remember { mutableIntStateOf(0) }
     var showGamepadDialog by remember { mutableStateOf(false) }
+    var showTouchPreviewEditor by remember { mutableStateOf(false) }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameDraft by remember(game.title) { mutableStateOf(game.title) }
     val perf = remember(game.perfProfileJson) { game.perfProfile() }
@@ -145,7 +150,7 @@ fun GameDetailScreen(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Custom Floating Top Navigation Bar
+        // Compact Structured Top Bar
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -156,47 +161,49 @@ fun GameDetailScreen(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(WinPlayColors.GlassCard)
-                    .border(1.dp, WinPlayColors.RimSubtle, CircleShape)
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(WinPlayColors.SurfaceLow)
+                    .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
                     .clickable(onClick = onBack)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(18.dp))
             }
             Text(
                 text = game.title,
                 color = Color.White,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                modifier = Modifier.weight(1f).padding(horizontal = 10.dp)
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                IconButton(onClick = { showRenameDialog = true }) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = WinPlayColors.PlasmaCyan)
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                IconButton(onClick = onRunBugAudit, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.BugReport, contentDescription = "Audit", tint = WinPlayColors.TextPrimary, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onPickCustomCover) {
-                    Icon(Icons.Rounded.Image, contentDescription = "Set Cover", tint = WinPlayColors.HyperViolet)
+                IconButton(onClick = { showRenameDialog = true }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Rename", tint = WinPlayColors.TextPrimary, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onDeleteGame) {
-                    Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = WinPlayColors.CrimsonRose)
+                IconButton(onClick = onPickCustomCover, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Image, contentDescription = "Cover", tint = WinPlayColors.TextPrimary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onDeleteGame, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Delete, contentDescription = "Remove", tint = WinPlayColors.StatusRed, modifier = Modifier.size(18.dp))
                 }
             }
         }
 
-        // Cover Art Hero + Smart Primary Launch CTA
+        // Compact Summary Card + Launch CTA
         WinPlayGlassCard(
-            accentColor = accent,
-            cornerRadius = 22.dp,
+            cornerRadius = 14.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(modifier = Modifier.size(66.dp).clip(RoundedCornerShape(16.dp))) {
+                    Box(modifier = Modifier.size(54.dp).clip(RoundedCornerShape(10.dp))) {
                         val cover = listOfNotNull(game.coverPath, game.iconPath).map { File(it) }.firstOrNull { it.isFile }
                         if (cover != null) {
                             AsyncImage(model = cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -206,8 +213,8 @@ fun GameDetailScreen(
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("${engine.displayName} • ${game.engineVersion}", color = accent, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
-                        Text(game.confidenceReason.ifBlank { game.entryRelativePath }, color = WinPlayColors.TextSecondary, fontSize = 11.sp, maxLines = 2)
+                        Text("${engine.displayName} • ${game.engineVersion}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                        Text(game.confidenceReason.ifBlank { game.entryRelativePath }, color = WinPlayColors.TextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
                             text = "${formatPlayTime(game.playTimeMs)} • ${mods.count { it.enabled }} active mod(s)",
                             color = WinPlayColors.TextMuted,
@@ -220,113 +227,86 @@ fun GameDetailScreen(
                 when {
                     canLaunchInApp -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            WinPlayPlasmaButton(
-                                text = "Launch Game",
-                                onClick = { onPlay(false) },
-                                icon = Icons.Rounded.PlayArrow,
-                                style = PlasmaButtonStyle.PRIMARY,
-                                modifier = Modifier.weight(1f)
-                            )
-                            WinPlayPlasmaButton(
-                                text = "Cheats",
-                                onClick = { onPlay(true) },
-                                icon = Icons.Rounded.Bolt,
-                                style = PlasmaButtonStyle.GOLD
-                            )
+                            WinPlayPlasmaButton("Launch Game", { onPlay(false) }, Modifier.weight(1f), Icons.Rounded.PlayArrow, PlasmaButtonStyle.PRIMARY, compact = true)
+                            WinPlayPlasmaButton("Cheats", { onPlay(true) }, icon = Icons.Rounded.Bolt, style = PlasmaButtonStyle.GOLD, compact = true)
                         }
                     }
                     engine.backend == ExecutionBackend.WINDOWS_HANDOFF -> {
                         if (windowsContainers.isNotEmpty()) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 windowsContainers.forEach { container ->
-                                    WinPlayPlasmaButton(
-                                        text = "Handoff to ${container.displayName}",
-                                        onClick = { onLaunchWindowsContainer(container.packageName) },
-                                        icon = Icons.Rounded.Launch,
-                                        style = PlasmaButtonStyle.PRIMARY,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                    WinPlayPlasmaButton("Handoff to ${container.displayName}", { onLaunchWindowsContainer(container.packageName) }, Modifier.fillMaxWidth(), Icons.Rounded.Launch, PlasmaButtonStyle.PRIMARY, compact = true)
                                 }
                             }
                         } else {
-                            Text(
-                                text = "Compiled Windows PE (.exe) detected. Install Winlator, GameHub, or Mobox for 1-tap handoff.",
-                                color = WinPlayColors.CrimsonRose,
-                                fontSize = 12.sp
-                            )
+                            Text("Compiled Windows PE (.exe). Install Winlator, GameHub, or Mobox for handoff.", color = WinPlayColors.StatusRed, fontSize = 11.5.sp)
                         }
                     }
                     matchingInstalledPlugin != null -> {
-                        WinPlayPlasmaButton(
-                            text = "Play via ${matchingInstalledPlugin.displayName}",
-                            onClick = { onPlay(false) },
-                            icon = Icons.Rounded.PlayArrow,
-                            style = PlasmaButtonStyle.EMERALD,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        WinPlayPlasmaButton("Play via ${matchingInstalledPlugin.displayName}", { onPlay(false) }, Modifier.fillMaxWidth(), Icons.Rounded.PlayArrow, PlasmaButtonStyle.EMERALD, compact = true)
                     }
                     matchingCatalogPlugin != null -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Needs ${matchingCatalogPlugin.displayName} (${formatByteSize(matchingCatalogPlugin.sizeBytes)})",
-                                color = WinPlayColors.CheatGold,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            WinPlayPlasmaButton(
+                                text = "Install ${matchingCatalogPlugin.displayName.take(18)} (${formatByteSize(matchingCatalogPlugin.sizeBytes)})",
+                                onClick = { onDownloadRecommendedPlugin(matchingCatalogPlugin) },
+                                icon = Icons.Rounded.Download,
+                                style = PlasmaButtonStyle.EMERALD,
+                                compact = true,
+                                modifier = Modifier.weight(1f)
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                                WinPlayPlasmaButton(
-                                    text = "Download Now In-App",
-                                    onClick = { onDownloadRecommendedPlugin(matchingCatalogPlugin) },
-                                    icon = Icons.Rounded.Download,
-                                    style = PlasmaButtonStyle.EMERALD,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                WinPlayPlasmaButton(
-                                    text = "Hub",
-                                    onClick = onOpenPluginHub,
-                                    icon = Icons.Rounded.Extension,
-                                    style = PlasmaButtonStyle.GHOST
-                                )
-                            }
+                            WinPlayPlasmaButton("Hub", onOpenPluginHub, icon = Icons.Rounded.Extension, style = PlasmaButtonStyle.GHOST, compact = true)
                         }
                     }
                     else -> {
-                        WinPlayPlasmaButton(
-                            text = "Open Plugin Hub",
-                            onClick = onOpenPluginHub,
-                            icon = Icons.Rounded.Extension,
-                            style = PlasmaButtonStyle.PRIMARY,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        WinPlayPlasmaButton("Open Plugin Hub", onOpenPluginHub, Modifier.fillMaxWidth(), Icons.Rounded.Extension, PlasmaButtonStyle.PRIMARY, compact = true)
                     }
                 }
             }
         }
 
-        // Sleek Pill Tab Strip
+        // Structured Tab Strip
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            item { WinPlayFilterPill("Cheats", selectedTab == 0, { selectedTab = 0 }, WinPlayColors.CheatGold) }
-            item { WinPlayFilterPill("Performance", selectedTab == 1, { selectedTab = 1 }, WinPlayColors.PlasmaCyan) }
-            item { WinPlayFilterPill("Mods (${mods.size})", selectedTab == 2, { selectedTab = 2 }, WinPlayColors.HyperViolet) }
-            item { WinPlayFilterPill("Saves (${snapshots.size})", selectedTab == 3, { selectedTab = 3 }, WinPlayColors.NeonMint) }
-            item { WinPlayFilterPill("Controls", selectedTab == 4, { selectedTab = 4 }, WinPlayColors.ElectricBlue) }
-            item { WinPlayFilterPill("Crashes (${crashLogs.size})", selectedTab == 5, { selectedTab = 5 }, WinPlayColors.CrimsonRose) }
+            item { WinPlayFilterPill("Controls", selectedTab == 0, { selectedTab = 0 }) }
+            item { WinPlayFilterPill("Cheats", selectedTab == 1, { selectedTab = 1 }, WinPlayColors.StatusGold) }
+            item { WinPlayFilterPill("Performance", selectedTab == 2, { selectedTab = 2 }) }
+            item { WinPlayFilterPill("Mods (${mods.size})", selectedTab == 3, { selectedTab = 3 }) }
+            item { WinPlayFilterPill("Saves (${snapshots.size})", selectedTab == 4, { selectedTab = 4 }) }
+            item { WinPlayFilterPill("Crashes (${crashLogs.size})", selectedTab == 5, { selectedTab = 5 }, WinPlayColors.StatusRed) }
         }
 
         when (selectedTab) {
-            0 -> DetailCheatsTab(cheat, onUpdateCheatProfile)
-            1 -> DetailPerfTab(game, perf, onUpdatePerfProfile, onToggleDebugMode)
-            2 -> DetailModsTab(mods, onAddMod, onToggleMod, onMoveMod, onDeleteMod)
-            3 -> DetailSavesTab(snapshots, onCreateSnapshot, onRestoreSnapshot, onExportSnapshot, onImportSaveZip, onDeleteSnapshot)
-            4 -> DetailControlsTab(game, canLaunchInApp, onOpenVisualLayoutEditor) { showGamepadDialog = true }
+            0 -> DetailControlsTab(
+                game = game,
+                canLaunchInApp = canLaunchInApp,
+                onOpenStandaloneEditor = { showTouchPreviewEditor = true },
+                onOpenLiveEditor = onOpenVisualLayoutEditor,
+                onApplyTouchPreset = onSaveTouchLayout,
+                onOpenGamepadMapper = { showGamepadDialog = true }
+            )
+            1 -> DetailCheatsTab(cheat, onUpdateCheatProfile)
+            2 -> DetailPerfTab(game, perf, onUpdatePerfProfile, onToggleDebugMode)
+            3 -> DetailModsTab(mods, onAddMod, onToggleMod, onMoveMod, onDeleteMod)
+            4 -> DetailSavesTab(snapshots, onCreateSnapshot, onRestoreSnapshot, onExportSnapshot, onImportSaveZip, onDeleteSnapshot)
             5 -> DetailCrashesTab(crashLogs, { log ->
                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 cm.setPrimaryClip(ClipData.newPlainText("WinPlay Crash Log", "${log.summary}\n\n${log.traceback}"))
             }, onClearCrashLogs)
         }
+    }
+
+    if (showTouchPreviewEditor) {
+        TouchLayoutPreviewDialog(
+            initialLayout = game.touchLayout(),
+            onDismiss = { showTouchPreviewEditor = false },
+            onSave = { updated ->
+                onSaveTouchLayout(updated)
+                showTouchPreviewEditor = false
+            }
+        )
     }
 
     if (showGamepadDialog) {
@@ -343,23 +323,75 @@ fun GameDetailScreen(
     if (showRenameDialog) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            title = { Text("Rename Title", fontWeight = FontWeight.Bold) },
+            containerColor = WinPlayColors.SurfaceLow,
+            title = { Text("Rename Title", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
             text = {
-                OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it },
-                    singleLine = true,
-                    label = { Text("Game Display Name") }
-                )
+                OutlinedTextField(value = renameDraft, onValueChange = { renameDraft = it }, singleLine = true, label = { Text("Display Name") })
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (renameDraft.isNotBlank()) onRenameTitle(renameDraft)
-                    showRenameDialog = false
-                }) { Text("Save") }
+                TextButton(onClick = { if (renameDraft.isNotBlank()) onRenameTitle(renameDraft); showRenameDialog = false }) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") } }
         )
+    }
+}
+
+@Composable
+private fun DetailControlsTab(
+    game: GameEntity,
+    canLaunchInApp: Boolean,
+    onOpenStandaloneEditor: () -> Unit,
+    onOpenLiveEditor: () -> Unit,
+    onApplyTouchPreset: (WinPlayTouchLayout) -> Unit,
+    onOpenGamepadMapper: () -> Unit
+) {
+    val touch = remember(game.touchLayoutJson) { game.touchLayout() }
+    val pad = remember(game.gamepadProfileJson) { game.gamepadProfile() }
+
+    LazyColumn(
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        item {
+            WinPlayGroupedCard(title = "On-Screen Button Customization") {
+                DetailSwitchRow("Show On-Screen Buttons", touch.enabled) {
+                    onApplyTouchPreset(touch.copy(enabled = it))
+                }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Auto-Hide When Controller Connected", touch.autoHideOnGamepad) {
+                    onApplyTouchPreset(touch.copy(autoHideOnGamepad = it))
+                }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Snap Buttons to Grid", touch.snapToGrid) {
+                    onApplyTouchPreset(touch.copy(snapToGrid = it))
+                }
+                WinPlayGroupDivider()
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${touch.controls.count { it.visible }} active buttons • Opacity ${(touch.opacity * 100).toInt()}%", color = WinPlayColors.TextSecondary, fontSize = 11.5.sp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item { WinPlayFilterPill("RPG Full", false, { onApplyTouchPreset(WinPlayTouchLayout.defaultLayout()) }) }
+                        item { WinPlayFilterPill("VN Minimal", false, { onApplyTouchPreset(WinPlayTouchLayout.visualNovelMinimal()) }) }
+                        item { WinPlayFilterPill("Compact", false, { onApplyTouchPreset(WinPlayTouchLayout.compactThumb()) }) }
+                        item { WinPlayFilterPill("Touch Only", !touch.enabled, { onApplyTouchPreset(WinPlayTouchLayout.hiddenTouchOnly()) }) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WinPlayPlasmaButton("Adjust Buttons Now", onOpenStandaloneEditor, Modifier.weight(1f), Icons.Rounded.Edit, PlasmaButtonStyle.PRIMARY, compact = true)
+                        if (canLaunchInApp) {
+                            WinPlayPlasmaButton("Live In-Game", onOpenLiveEditor, style = PlasmaButtonStyle.GHOST, compact = true)
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            WinPlayGroupedCard(title = "Physical Bluetooth / USB Controller") {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${pad.profileName} • ${pad.bindings.size} mapped buttons • Deadzone ${(pad.analogDeadzone * 100).toInt()}%", color = WinPlayColors.TextSecondary, fontSize = 11.5.sp)
+                    WinPlayPlasmaButton("Remap Physical Controller", onOpenGamepadMapper, Modifier.fillMaxWidth(), Icons.Rounded.Gamepad, PlasmaButtonStyle.GHOST, compact = true)
+                }
+            }
+        }
     }
 }
 
@@ -371,40 +403,27 @@ private fun DetailCheatsTab(cheat: WinPlayCheatProfile, onUpdate: (WinPlayCheatP
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            WinPlayGlassCard(accentColor = WinPlayColors.CheatGold, cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    DetailSwitchRow("Enable Cheat Engine for This Game", cheat.masterEnabled, WinPlayColors.CheatGold) {
-                        onUpdate(cheat.copy(masterEnabled = it))
-                    }
-                    DetailSwitchRow("Money Cheat (\$${cheat.moneyAmount})", cheat.moneyCheat, WinPlayColors.CheatGold) {
-                        onUpdate(cheat.copy(masterEnabled = true, moneyCheat = it))
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(100_000L to "\$100K", 999_999L to "\$999K", 9_999_999L to "\$9.9M").forEach { (amt, lbl) ->
-                            WinPlayFilterPill(lbl, cheat.moneyAmount == amt, {
-                                onUpdate(cheat.copy(masterEnabled = true, moneyCheat = true, moneyAmount = amt))
-                            }, WinPlayColors.CheatGold)
-                        }
-                    }
-                    DetailSwitchRow("Unlimited Life (God Mode / Infinite HP & Energy)", cheat.unlimitedLife, WinPlayColors.NeonMint) {
-                        onUpdate(cheat.copy(masterEnabled = true, unlimitedLife = it))
-                    }
-                    DetailSwitchRow("Unlimited Gold (Lock 9,999,999)", cheat.unlimitedGold, WinPlayColors.CheatGold) {
-                        onUpdate(cheat.copy(masterEnabled = true, unlimitedGold = it))
-                    }
-                    DetailSwitchRow("1-Hit Kill", cheat.oneHitKill, WinPlayColors.CrimsonRose) {
-                        onUpdate(cheat.copy(masterEnabled = true, oneHitKill = it))
-                    }
-                    DetailSwitchRow("No Random Encounters", cheat.noEncounters, WinPlayColors.PlasmaCyan) {
-                        onUpdate(cheat.copy(masterEnabled = true, noEncounters = it))
-                    }
-                    DetailSwitchRow("Walk Through Walls (Noclip)", cheat.walkThroughWalls, WinPlayColors.HyperViolet) {
-                        onUpdate(cheat.copy(masterEnabled = true, walkThroughWalls = it))
-                    }
-                    DetailSwitchRow("Ren'Py Developer Console & Force Skip", cheat.renpyDevConsole, WinPlayColors.CheatGold) {
-                        onUpdate(cheat.copy(masterEnabled = true, renpyDevConsole = it, renpyForceSkip = it))
+            WinPlayGroupedCard(title = "Per-Game Trainer") {
+                DetailSwitchRow("Enable Cheat Engine", cheat.masterEnabled, WinPlayColors.StatusGold) { onUpdate(cheat.copy(masterEnabled = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Money Cheat (\$${cheat.moneyAmount})", cheat.moneyCheat, WinPlayColors.StatusGold) { onUpdate(cheat.copy(masterEnabled = true, moneyCheat = it)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(start = 13.dp, end = 13.dp, bottom = 10.dp)) {
+                    listOf(100_000L to "\$100K", 999_999L to "\$999K", 9_999_999L to "\$9.9M").forEach { (amt, lbl) ->
+                        WinPlayFilterPill(lbl, cheat.moneyAmount == amt, { onUpdate(cheat.copy(masterEnabled = true, moneyCheat = true, moneyAmount = amt)) }, WinPlayColors.StatusGold)
                     }
                 }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Unlimited Life (God Mode)", cheat.unlimitedLife, WinPlayColors.StatusGreen) { onUpdate(cheat.copy(masterEnabled = true, unlimitedLife = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Unlimited Gold (9,999,999)", cheat.unlimitedGold, WinPlayColors.StatusGold) { onUpdate(cheat.copy(masterEnabled = true, unlimitedGold = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("1-Hit Kill", cheat.oneHitKill, WinPlayColors.StatusRed) { onUpdate(cheat.copy(masterEnabled = true, oneHitKill = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("No Random Encounters", cheat.noEncounters) { onUpdate(cheat.copy(masterEnabled = true, noEncounters = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Walk Through Walls", cheat.walkThroughWalls) { onUpdate(cheat.copy(masterEnabled = true, walkThroughWalls = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Ren'Py Dev Console & Force Skip", cheat.renpyDevConsole, WinPlayColors.StatusGold) { onUpdate(cheat.copy(masterEnabled = true, renpyDevConsole = it, renpyForceSkip = it)) }
             }
         }
     }
@@ -423,36 +442,41 @@ private fun DetailPerfTab(
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            WinPlayGlassCard(accentColor = WinPlayColors.PlasmaCyan, cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("ORIENTATION LOCK", color = WinPlayColors.PlasmaCyan, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            WinPlayGroupedCard(title = "Display & Compatibility") {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Orientation", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("LANDSCAPE", "PORTRAIT", "AUTO").forEach { mode ->
                             WinPlayFilterPill(mode, perf.orientationMode == mode, { onUpdatePerf(perf.copy(orientationMode = mode)) })
                         }
                     }
-                    Text("RENDERER BACKEND", color = WinPlayColors.PlasmaCyan, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Renderer", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("WEBGL_AUTO", "CANVAS_2D", "SOFTWARE").forEach { b ->
-                            WinPlayFilterPill(b, perf.rendererBackend == b, { onUpdatePerf(perf.copy(rendererBackend = b)) }, WinPlayColors.HyperViolet)
+                            WinPlayFilterPill(b, perf.rendererBackend == b, { onUpdatePerf(perf.copy(rendererBackend = b)) })
                         }
                     }
-                    DetailSwitchRow("Show Real-Time FPS HUD", perf.showFpsHud) { onUpdatePerf(perf.copy(showFpsHud = it)) }
-                    DetailSwitchRow("Case-Insensitive Windows VFS", perf.enableCaseInsensitiveVfs) { onUpdatePerf(perf.copy(enableCaseInsensitiveVfs = it)) }
-                    DetailSwitchRow("Synchronous nw.js / Node fs Polyfill", perf.enableNwJsPolyfill) { onUpdatePerf(perf.copy(enableNwJsPolyfill = it)) }
-                    DetailSwitchRow("COOP / COEP Headers (WASM Threads)", perf.enableCoopCoep) { onUpdatePerf(perf.copy(enableCoopCoep = it)) }
-                    DetailSwitchRow("Verbose Debug Logging", game.debugMode, WinPlayColors.CheatGold, onToggleDebugMode)
                 }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Show Minimal FPS Counter", perf.showFpsHud) { onUpdatePerf(perf.copy(showFpsHud = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Case-Insensitive Windows VFS", perf.enableCaseInsensitiveVfs) { onUpdatePerf(perf.copy(enableCaseInsensitiveVfs = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Synchronous nw.js / fs Polyfill", perf.enableNwJsPolyfill) { onUpdatePerf(perf.copy(enableNwJsPolyfill = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("COOP / COEP WASM Headers", perf.enableCoopCoep) { onUpdatePerf(perf.copy(enableCoopCoep = it)) }
+                WinPlayGroupDivider()
+                DetailSwitchRow("Verbose Debug Logging", game.debugMode, WinPlayColors.StatusGold, onToggleDebugMode)
             }
         }
         item {
-            WinPlayGlassCard(accentColor = WinPlayColors.RimSubtle, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("GAME PATH", color = WinPlayColors.PlasmaCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Text(game.rootPath, color = WinPlayColors.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+            WinPlayGroupedCard(title = "Paths") {
+                Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Game Folder", color = WinPlayColors.TextMuted, fontSize = 10.sp)
+                    Text(game.rootPath, color = WinPlayColors.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
                     Spacer(Modifier.height(6.dp))
-                    Text("ISOLATED SAVE DIRECTORY", color = WinPlayColors.NeonMint, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    Text(game.saveDirPath, color = WinPlayColors.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    Text("Save Directory", color = WinPlayColors.TextMuted, fontSize = 10.sp)
+                    Text(game.saveDirPath, color = WinPlayColors.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp)
                 }
             }
         }
@@ -467,32 +491,26 @@ private fun DetailModsTab(
     onMoveMod: (Int, Boolean) -> Unit,
     onDeleteMod: (String) -> Unit
 ) {
-    LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
         item {
-            WinPlayPlasmaButton("Add Non-Destructive Mod Layer", onAddMod, Modifier.fillMaxWidth(), Icons.Rounded.Add, PlasmaButtonStyle.PRIMARY, compact = true)
-            Spacer(Modifier.height(6.dp))
-            Text("Mods overlay base files in memory at runtime (top priority wins) without mutating your base game.", color = WinPlayColors.TextSecondary, fontSize = 11.5.sp)
+            WinPlayPlasmaButton("Add Mod Layer Folder", onAddMod, Modifier.fillMaxWidth(), Icons.Rounded.Add, PlasmaButtonStyle.PRIMARY, compact = true)
         }
         itemsIndexed(mods, key = { _, m -> m.id }) { idx, mod ->
-            WinPlayGlassCard(accentColor = WinPlayColors.HyperViolet, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
+            WinPlayGlassCard(cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(10.dp)) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("#${idx + 1} • ${mod.name}", color = Color.White, fontWeight = FontWeight.Bold)
-                        Text(mod.modDirPath, color = WinPlayColors.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, maxLines = 1)
+                        Text("#${idx + 1} • ${mod.name}", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        Text(mod.modDirPath, color = WinPlayColors.TextSecondary, fontFamily = FontFamily.Monospace, fontSize = 10.sp, maxLines = 1)
                     }
-                    IconButton(onClick = { onMoveMod(idx, true) }, enabled = idx > 0) {
-                        Icon(Icons.Rounded.ArrowUpward, contentDescription = null, tint = Color.White)
+                    IconButton(onClick = { onMoveMod(idx, true) }, enabled = idx > 0, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.ArrowUpward, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     }
-                    IconButton(onClick = { onMoveMod(idx, false) }, enabled = idx < mods.lastIndex) {
-                        Icon(Icons.Rounded.ArrowDownward, contentDescription = null, tint = Color.White)
+                    IconButton(onClick = { onMoveMod(idx, false) }, enabled = idx < mods.lastIndex, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.ArrowDownward, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     }
-                    WinPlayToggle(checked = mod.enabled, onCheckedChange = { onToggleMod(mod.id, it) }, activeColor = WinPlayColors.HyperViolet)
-                    IconButton(onClick = { onDeleteMod(mod.id) }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = WinPlayColors.CrimsonRose)
+                    WinPlayToggle(checked = mod.enabled, onCheckedChange = { onToggleMod(mod.id, it) })
+                    IconButton(onClick = { onDeleteMod(mod.id) }, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = WinPlayColors.StatusRed, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -509,69 +527,30 @@ private fun DetailSavesTab(
     onImportSaveZip: () -> Unit,
     onDeleteSnapshot: (SaveSnapshotEntity) -> Unit
 ) {
-    LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                WinPlayPlasmaButton("Backup ZIP", onCreateSnapshot, Modifier.weight(1f), Icons.Rounded.Backup, PlasmaButtonStyle.EMERALD, compact = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                WinPlayPlasmaButton("Backup ZIP", onCreateSnapshot, Modifier.weight(1f), Icons.Rounded.Backup, PlasmaButtonStyle.PRIMARY, compact = true)
                 WinPlayPlasmaButton("Import ZIP", onImportSaveZip, Modifier.weight(1f), Icons.Rounded.UploadFile, PlasmaButtonStyle.GHOST, compact = true)
             }
         }
         items(snapshots, key = { it.id }) { snap ->
-            WinPlayGlassCard(accentColor = WinPlayColors.NeonMint, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(12.dp)) {
+            WinPlayGlassCard(cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(11.dp)) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(snap.label, color = Color.White, fontWeight = FontWeight.Bold)
-                        Text("${snap.fileCount} file(s) • ${formatByteSize(snap.sizeBytes)} • ${formatTimestamp(snap.createdAtMs)}", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+                        Text(snap.label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                        Text("${snap.fileCount} file(s) • ${formatByteSize(snap.sizeBytes)} • ${formatTimestamp(snap.createdAtMs)}", color = WinPlayColors.TextSecondary, fontSize = 10.5.sp)
                     }
-                    IconButton(onClick = { onRestoreSnapshot(snap) }) {
-                        Icon(Icons.Rounded.Restore, contentDescription = "Restore", tint = WinPlayColors.NeonMint)
+                    IconButton(onClick = { onRestoreSnapshot(snap) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Restore, contentDescription = "Restore", tint = WinPlayColors.StatusGreen, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { onExportSnapshot(snap) }) {
-                        Icon(Icons.Rounded.Download, contentDescription = "Export", tint = WinPlayColors.PlasmaCyan)
+                    IconButton(onClick = { onExportSnapshot(snap) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Download, contentDescription = "Export", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = { onDeleteSnapshot(snap) }) {
-                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = WinPlayColors.CrimsonRose)
+                    IconButton(onClick = { onDeleteSnapshot(snap) }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = WinPlayColors.StatusRed, modifier = Modifier.size(18.dp))
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DetailControlsTab(
-    game: GameEntity,
-    canLaunchInApp: Boolean,
-    onOpenVisualLayoutEditor: () -> Unit,
-    onOpenGamepadMapper: () -> Unit
-) {
-    val touch = remember(game.touchLayoutJson) { game.touchLayout() }
-    val pad = remember(game.gamepadProfileJson) { game.gamepadProfile() }
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        WinPlayGlassCard(accentColor = WinPlayColors.PlasmaCyan, cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Virtual On-Screen Touch Gamepad", color = Color.White, fontWeight = FontWeight.Bold)
-                Text("${touch.controls.count { it.visible }} buttons • Opacity ${(touch.opacity * 100).toInt()}% • Auto-hide on controller: ${touch.autoHideOnGamepad}", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
-                WinPlayPlasmaButton(
-                    text = if (canLaunchInApp) "Open Visual Drag-and-Drop Editor" else "Install Runtime Pack to Preview Layout",
-                    onClick = onOpenVisualLayoutEditor,
-                    icon = Icons.Rounded.Edit,
-                    style = PlasmaButtonStyle.PRIMARY,
-                    enabled = canLaunchInApp,
-                    compact = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-        WinPlayGlassCard(accentColor = WinPlayColors.HyperViolet, cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Physical Bluetooth / USB Controller", color = Color.White, fontWeight = FontWeight.Bold)
-                Text("${pad.profileName} • ${pad.bindings.size} mapped buttons • Deadzone ${(pad.analogDeadzone * 100).toInt()}%", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
-                WinPlayPlasmaButton("Remap Physical Gamepad", onOpenGamepadMapper, Modifier.fillMaxWidth(), Icons.Rounded.Gamepad, PlasmaButtonStyle.GHOST, compact = true)
             }
         }
     }
@@ -583,38 +562,27 @@ private fun DetailCrashesTab(
     onCopy: (CrashLogEntity) -> Unit,
     onClear: () -> Unit
 ) {
-    LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxSize()) {
         if (logs.isNotEmpty()) {
-            item {
-                WinPlayPlasmaButton("Clear Crash Logs", onClear, Modifier.fillMaxWidth(), Icons.Rounded.Delete, PlasmaButtonStyle.DANGER, compact = true)
-            }
+            item { WinPlayPlasmaButton("Clear Crash History", onClear, Modifier.fillMaxWidth(), Icons.Rounded.Delete, PlasmaButtonStyle.DANGER, compact = true) }
         }
         if (logs.isEmpty()) {
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.BugReport, contentDescription = null, tint = WinPlayColors.NeonMint)
-                    Text("Zero crashes recorded for this game.", color = WinPlayColors.TextSecondary)
-                }
-            }
+            item { Text("No crashes logged for this title.", color = WinPlayColors.TextSecondary, fontSize = 12.sp) }
         }
         items(logs, key = { it.id }) { log ->
-            WinPlayGlassCard(accentColor = WinPlayColors.CrimsonRose, cornerRadius = 16.dp, modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            WinPlayGlassCard(accentColor = WinPlayColors.StatusRed, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(log.summary, color = WinPlayColors.CrimsonRose, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text(formatTimestamp(log.createdAtMs), color = WinPlayColors.TextMuted, fontSize = 10.5.sp)
+                            Text(log.summary, color = WinPlayColors.StatusRed, fontWeight = FontWeight.Medium, fontSize = 12.sp)
+                            Text(formatTimestamp(log.createdAtMs), color = WinPlayColors.TextMuted, fontSize = 10.sp)
                         }
-                        IconButton(onClick = { onCopy(log) }) {
-                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = WinPlayColors.PlasmaCyan)
+                        IconButton(onClick = { onCopy(log) }, modifier = Modifier.size(30.dp)) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy", tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                     }
-                    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF04070E)).padding(10.dp)) {
-                        Text(log.traceback, color = Color(0xFFE2E8F0), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(WinPlayColors.AmoledBlack).padding(8.dp)) {
+                        Text(log.traceback, color = WinPlayColors.TextSecondary, fontSize = 10.5.sp, fontFamily = FontFamily.Monospace)
                     }
                 }
             }
@@ -626,15 +594,15 @@ private fun DetailCrashesTab(
 private fun DetailSwitchRow(
     label: String,
     checked: Boolean,
-    accent: Color = WinPlayColors.PlasmaCyan,
+    accent: Color = WinPlayColors.AccentWhite,
     onChange: (Boolean) -> Unit
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)
     ) {
-        Text(label, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f).padding(end = 8.dp))
+        Text(label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f).padding(end = 8.dp))
         WinPlayToggle(checked = checked, onCheckedChange = onChange, activeColor = accent)
     }
 }

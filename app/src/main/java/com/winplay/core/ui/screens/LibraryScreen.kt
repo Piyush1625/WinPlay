@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GridView
@@ -42,7 +43,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -54,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
@@ -75,6 +74,10 @@ import com.winplay.core.ui.theme.WinPlayColors
 import com.winplay.core.ui.theme.formatPlayTime
 import java.io.File
 
+/**
+ * Pure Black AMOLED Structured Game Library — compact medium typography, crisp borders,
+ * built-in 1-tap Bug Audit shortcut, view switcher, sort controls, and zero overlaps.
+ */
 @Composable
 fun LibraryScreen(
     games: List<GameEntity>,
@@ -89,6 +92,7 @@ fun LibraryScreen(
     onToggleGridView: (Boolean) -> Unit,
     onSortModeChange: (String) -> Unit,
     onRequestAllFilesAccess: () -> Unit,
+    onRunBugAudit: () -> Unit,
     onPickSingleGameFolder: () -> Unit,
     onPickLibraryParentFolder: () -> Unit,
     onPickZipArchive: () -> Unit,
@@ -121,73 +125,42 @@ fun LibraryScreen(
     }
     val totalPlayMs = remember(games) { games.sumOf { it.playTimeMs } }
 
-    // NO nested Scaffold! Clean LazyVerticalGrid with generous bottom padding so NOTHING ever overlaps the floating dock!
     LazyVerticalGrid(
-        columns = if (gridView) GridCells.Adaptive(minSize = 162.dp) else GridCells.Fixed(1),
-        contentPadding = PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 12.dp,
-            bottom = 124.dp
-        ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        columns = if (gridView) GridCells.Adaptive(minSize = 156.dp) else GridCells.Fixed(1),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
     ) {
-        // Console Header + Top Add Button + Telemetry Ribbon
         item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 WinPlaySectionHeader(
-                    eyebrow = "Aether Console OS v2.0",
+                    eyebrow = "${games.size} title(s) • ${installedRuntimeCount + 4} engines • ${formatPlayTime(totalPlayMs)}",
                     title = "WinPlay",
-                    accent = WinPlayColors.PlasmaCyan,
                     trailing = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(WinPlayColors.GlassCard)
-                                    .border(1.dp, WinPlayColors.RimSubtle, CircleShape)
-                                    .clickable { onToggleGridView(!gridView) }
-                            ) {
-                                Icon(
-                                    imageVector = if (gridView) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
-                                    contentDescription = "Switch View",
-                                    tint = WinPlayColors.PlasmaCyan,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            HeaderIconCircle(Icons.Rounded.BugReport, "Bug Audit", onRunBugAudit)
+                            HeaderIconCircle(
+                                if (gridView) Icons.Rounded.ViewAgenda else Icons.Rounded.GridView,
+                                "Switch View"
+                            ) { onToggleGridView(!gridView) }
                             Box {
-                                WinPlayPlasmaButton(
-                                    text = "Add",
-                                    onClick = { addMenuExpanded = true },
-                                    icon = Icons.Rounded.Add,
-                                    style = PlasmaButtonStyle.PRIMARY,
-                                    compact = true
-                                )
-                                DropdownMenu(
-                                    expanded = addMenuExpanded,
-                                    onDismissRequest = { addMenuExpanded = false }
-                                ) {
+                                WinPlayPlasmaButton("Add", { addMenuExpanded = true }, icon = Icons.Rounded.Add, style = PlasmaButtonStyle.PRIMARY, compact = true)
+                                DropdownMenu(expanded = addMenuExpanded, onDismissRequest = { addMenuExpanded = false }) {
                                     DropdownMenuItem(
-                                        text = { Text("Add Single Game Folder") },
+                                        text = { Text("Add Game Folder", fontSize = 13.sp) },
                                         leadingIcon = { Icon(Icons.Rounded.FolderOpen, contentDescription = null) },
                                         onClick = { addMenuExpanded = false; onPickSingleGameFolder() }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Auto-Scan Parent Library") },
+                                        text = { Text("Auto-Scan Parent Folder", fontSize = 13.sp) },
                                         leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, contentDescription = null) },
                                         onClick = { addMenuExpanded = false; onPickLibraryParentFolder() }
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Import .zip Game Archive") },
+                                        text = { Text("Import .zip Archive", fontSize = 13.sp) },
                                         leadingIcon = { Icon(Icons.Rounded.Archive, contentDescription = null) },
                                         onClick = { addMenuExpanded = false; onPickZipArchive() }
                                     )
@@ -197,40 +170,14 @@ fun LibraryScreen(
                     }
                 )
 
-                // Live Console Telemetry Strip
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    TelemetryMiniCard("TITLES", "${games.size}", WinPlayColors.PlasmaCyan, Modifier.weight(1f))
-                    TelemetryMiniCard("RUNTIMES", "${installedRuntimeCount + 3}", WinPlayColors.NeonMint, Modifier.weight(1f))
-                    TelemetryMiniCard("PLAYTIME", formatPlayTime(totalPlayMs), WinPlayColors.HyperViolet, Modifier.weight(1f))
-                }
-
-                // Storage Permission Card (if needed)
                 if (!hasAllFilesAccess) {
-                    WinPlayGlassCard(accentColor = WinPlayColors.CheatGold, cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(14.dp)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(WinPlayColors.CheatGold.copy(alpha = 0.16f))
-                            ) {
-                                Icon(Icons.Rounded.Security, contentDescription = null, tint = WinPlayColors.CheatGold)
-                            }
+                    WinPlayGlassCard(accentColor = WinPlayColors.StatusGold, cornerRadius = 12.dp, modifier = Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(11.dp)) {
+                            Icon(Icons.Rounded.Security, contentDescription = null, tint = WinPlayColors.StatusGold, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Unlock High-Speed Storage", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                Text(
-                                    "Enables instant POSIX folder scanning & zero-lag asset loading.",
-                                    color = WinPlayColors.TextSecondary,
-                                    fontSize = 11.sp
-                                )
+                                Text("Enable All Files Access", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                                Text("Required for direct Ren'Py & RPG Maker folder reading.", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
                             }
                             Spacer(Modifier.width(8.dp))
                             WinPlayPlasmaButton("Grant", onRequestAllFilesAccess, style = PlasmaButtonStyle.GOLD, compact = true)
@@ -238,36 +185,31 @@ fun LibraryScreen(
                     }
                 }
 
-                // Sleek Frosted Search Input
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = onSearchChange,
-                    placeholder = { Text("Search games, engines, or versions...", color = WinPlayColors.TextMuted, fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = WinPlayColors.PlasmaCyan) },
+                    placeholder = { Text("Search library...", color = WinPlayColors.TextMuted, fontSize = 12.5.sp) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = WinPlayColors.TextSecondary, modifier = Modifier.size(18.dp)) },
                     singleLine = true,
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = WinPlayColors.PlasmaCyan,
-                        unfocusedBorderColor = WinPlayColors.RimSubtle,
-                        focusedContainerColor = Color(0xBB0A1122),
-                        unfocusedContainerColor = Color(0xAA0A1122)
+                        focusedBorderColor = WinPlayColors.HairlineStrong,
+                        unfocusedBorderColor = WinPlayColors.HairlineBorder,
+                        focusedContainerColor = WinPlayColors.SurfaceLow,
+                        unfocusedContainerColor = WinPlayColors.SurfaceLow
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // Engine & Sort Filter Pills
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item {
-                        WinPlayFilterPill("All (${games.size})", engineFilter == null, { onEngineFilterChange(null) }, WinPlayColors.PlasmaCyan)
-                    }
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item { WinPlayFilterPill("All (${games.size})", engineFilter == null, { onEngineFilterChange(null) }) }
                     items(EngineType.entries) { engine ->
                         val count = games.count { it.engineTypeId == engine.id }
                         if (count > 0) {
                             WinPlayFilterPill(
                                 label = "${engine.shortBadge} ($count)",
                                 selected = engineFilter == engine.id,
-                                onClick = { onEngineFilterChange(if (engineFilter == engine.id) null else engine.id) },
-                                accentColor = Color(engine.accentHex)
+                                onClick = { onEngineFilterChange(if (engineFilter == engine.id) null else engine.id) }
                             )
                         }
                     }
@@ -278,16 +220,15 @@ fun LibraryScreen(
                             "PLAYTIME" -> "FAVORITES"
                             else -> "RECENT"
                         }
-                        WinPlayFilterPill("Sort: $sortMode", false, { onSortModeChange(nextSort) }, WinPlayColors.HyperViolet)
+                        WinPlayFilterPill("Sort: $sortMode", false, { onSortModeChange(nextSort) })
                     }
                 }
             }
         }
 
-        // Hero Continue-Playing Showcase Banner
         if (lastPlayedGame != null && searchQuery.isBlank() && engineFilter == null) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                AetherHeroBanner(
+                AmoledResumeCard(
                     game = lastPlayedGame,
                     onOpen = { onOpenGameDetail(lastPlayedGame) },
                     onPlay = { onQuickPlay(lastPlayedGame) }
@@ -295,37 +236,22 @@ fun LibraryScreen(
             }
         }
 
-        // Empty State Showcase
         if (filteredGames.isEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
-                WinPlayGlassCard(accentColor = WinPlayColors.PlasmaCyan, cornerRadius = 24.dp, modifier = Modifier.fillMaxWidth()) {
+                WinPlayGlassCard(cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.fillMaxWidth().padding(26.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(60.dp)
-                                .clip(CircleShape)
-                                .background(WinPlayColors.PlasmaCyan.copy(alpha = 0.14f))
-                                .border(1.dp, WinPlayColors.PlasmaCyan.copy(alpha = 0.5f), CircleShape)
-                        ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = WinPlayColors.PlasmaCyan, modifier = Modifier.size(30.dp))
-                        }
+                        Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = WinPlayColors.TextSecondary, modifier = Modifier.size(30.dp))
+                        Text(if (games.isEmpty()) "No Games Imported Yet" else "No Matches Found", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = if (games.isEmpty()) "Ready for Launch" else "No Matching Titles",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        Text(
-                            text = "Point WinPlay at any RPG Maker, Ren'Py, Godot, Flash, HTML5, or Windows game folder or .zip archive — zero .exe required.",
+                            "Add any RPG Maker MV/MZ/XP/VX/2003, Ren'Py 7/8, Godot, Flash, HTML5, or Windows game folder or .zip.",
                             color = WinPlayColors.TextSecondary,
-                            fontSize = 12.5.sp
+                            fontSize = 11.5.sp
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
                             WinPlayPlasmaButton("Add Folder", onPickSingleGameFolder, Modifier.weight(1f), Icons.Rounded.FolderOpen, PlasmaButtonStyle.PRIMARY, compact = true)
                             WinPlayPlasmaButton("Import .zip", onPickZipArchive, Modifier.weight(1f), Icons.Rounded.Archive, PlasmaButtonStyle.GHOST, compact = true)
                         }
@@ -334,10 +260,9 @@ fun LibraryScreen(
             }
         }
 
-        // Game Cards (Grid or Compact Console List)
         items(filteredGames, key = { it.id }) { game ->
             if (gridView) {
-                AetherGameGridCard(
+                AmoledGameGridCard(
                     game = game,
                     onOpen = { onOpenGameDetail(game) },
                     onPlay = { onQuickPlay(game) },
@@ -345,7 +270,7 @@ fun LibraryScreen(
                     onOpenCheats = onOpenCheatsTab
                 )
             } else {
-                AetherGameListRow(
+                AmoledGameListRow(
                     game = game,
                     onOpen = { onOpenGameDetail(game) },
                     onPlay = { onQuickPlay(game) }
@@ -356,52 +281,46 @@ fun LibraryScreen(
 }
 
 @Composable
-private fun TelemetryMiniCard(label: String, value: String, accent: Color, modifier: Modifier = Modifier) {
-    WinPlayGlassCard(accentColor = accent, cornerRadius = 16.dp, modifier = modifier) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            Text(label, color = accent, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.sp)
-            Spacer(Modifier.height(2.dp))
-            Text(value, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace, maxLines = 1)
-        }
+private fun HeaderIconCircle(icon: androidx.compose.ui.graphics.vector.ImageVector, desc: String, onClick: () -> Unit) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(WinPlayColors.SurfaceLow)
+            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Icon(icon, contentDescription = desc, tint = WinPlayColors.TextPrimary, modifier = Modifier.size(17.dp))
     }
 }
 
 @Composable
-private fun AetherHeroBanner(game: GameEntity, onOpen: () -> Unit, onPlay: () -> Unit) {
+private fun AmoledResumeCard(game: GameEntity, onOpen: () -> Unit, onPlay: () -> Unit) {
     val engine = EngineType.byId(game.engineTypeId)
-    val accent = Color(engine.accentHex)
-
-    WinPlayGlassCard(accentColor = accent, cornerRadius = 24.dp, onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Box(modifier = Modifier.fillMaxWidth().height(152.dp)) {
-            val cover = game.coverPath?.let { File(it) }?.takeIf { it.isFile }
-            if (cover != null) {
-                AsyncImage(model = cover, contentDescription = game.title, contentScale = ContentScale.Crop, alpha = 0.35f, modifier = Modifier.fillMaxSize())
-            } else {
-                WinPlayProceduralCover(game.title, engine.shortBadge, accent, Modifier.fillMaxSize())
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.horizontalGradient(listOf(Color(0xEE060B17), Color(0x88060B17), Color(0x33060B17))))
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxSize().padding(18.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("RESUME SESSION", color = accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp)
-                    Text(game.title, color = Color.White, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("${engine.displayName} • ${formatPlayTime(game.playTimeMs)}", color = WinPlayColors.TextSecondary, fontSize = 12.sp)
+    WinPlayGlassCard(cornerRadius = 14.dp, onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(12.dp)) {
+            Box(modifier = Modifier.size(48.dp).clip(RoundedCornerShape(10.dp))) {
+                val cover = game.coverPath?.let { File(it) }?.takeIf { it.isFile }
+                if (cover != null) {
+                    AsyncImage(model = cover, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    WinPlayProceduralCover(game.title, engine.shortBadge, Color(engine.accentHex), Modifier.fillMaxSize())
                 }
-                Spacer(Modifier.width(12.dp))
-                WinPlayPlasmaButton("Play", onPlay, icon = Icons.Rounded.PlayArrow, style = PlasmaButtonStyle.PRIMARY, compact = true)
             }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text("RESUME", color = WinPlayColors.TextMuted, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.8.sp)
+                Text(game.title, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${engine.shortBadge} • ${formatPlayTime(game.playTimeMs)}", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+            }
+            WinPlayPlasmaButton("Play", onPlay, icon = Icons.Rounded.PlayArrow, style = PlasmaButtonStyle.PRIMARY, compact = true)
         }
     }
 }
 
 @Composable
-private fun AetherGameGridCard(
+private fun AmoledGameGridCard(
     game: GameEntity,
     onOpen: () -> Unit,
     onPlay: () -> Unit,
@@ -415,74 +334,64 @@ private fun AetherGameGridCard(
         listOfNotNull(game.coverPath, game.iconPath).map { File(it) }.firstOrNull { it.isFile }
     }
 
-    WinPlayGlassCard(accentColor = accent, cornerRadius = 20.dp, onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+    WinPlayGlassCard(cornerRadius = 14.dp, onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
         Column {
-            Box(modifier = Modifier.fillMaxWidth().aspectRatio(1.22f)) {
+            Box(modifier = Modifier.fillMaxWidth().aspectRatio(1.3f)) {
                 if (artFile != null) {
                     AsyncImage(model = artFile, contentDescription = game.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else {
                     WinPlayProceduralCover(game.title, engine.shortBadge, accent, Modifier.fillMaxSize())
                 }
 
-                // Bottom vignette
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent, Color(0xDD070C18))))
-                )
-
-                // Top-left engine badge
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(9.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xCC050914))
-                        .border(1.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .padding(7.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xD8000000))
+                        .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
-                    Text(engine.shortBadge, color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(engine.shortBadge, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Medium)
                 }
 
-                // Top-right favorite star
-                IconButton(onClick = onToggleFavorite, modifier = Modifier.align(Alignment.TopEnd).size(36.dp)) {
+                IconButton(onClick = onToggleFavorite, modifier = Modifier.align(Alignment.TopEnd).size(32.dp)) {
                     Icon(
                         imageVector = if (game.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                         contentDescription = "Favorite",
-                        tint = if (game.isFavorite) WinPlayColors.CheatGold else Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.size(19.dp)
+                        tint = if (game.isFavorite) WinPlayColors.StatusGold else Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(16.dp)
                     )
                 }
 
-                // Bottom-left Cheat status pill if armed
                 if (cheatArmed) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(8.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xDD2B1B00))
-                            .border(1.dp, WinPlayColors.CheatGold, CircleShape)
+                            .padding(7.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xD8000000))
+                            .border(1.dp, WinPlayColors.StatusGold.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
                             .clickable(onClick = onOpenCheats)
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
                     ) {
-                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = WinPlayColors.CheatGold, modifier = Modifier.size(11.dp))
-                        Text("CHEATS", color = WinPlayColors.CheatGold, fontSize = 8.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = WinPlayColors.StatusGold, modifier = Modifier.size(10.dp))
+                        Text("CHEAT", color = WinPlayColors.StatusGold, fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 11.dp, vertical = 10.dp)
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(game.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(game.title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         text = if (game.playTimeMs > 0L) formatPlayTime(game.playTimeMs) else game.engineVersion,
                         color = WinPlayColors.TextSecondary,
-                        fontSize = 10.5.sp,
+                        fontSize = 10.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -492,12 +401,12 @@ private fun AetherGameGridCard(
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(28.dp)
                         .clip(CircleShape)
-                        .background(Brush.linearGradient(listOf(accent, WinPlayColors.HyperViolet)))
+                        .background(Color.White)
                         .clickable(onClick = onPlay)
                 ) {
-                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color(0xFF030B14), modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play", tint = Color.Black, modifier = Modifier.size(17.dp))
                 }
             }
         }
@@ -505,27 +414,24 @@ private fun AetherGameGridCard(
 }
 
 @Composable
-private fun AetherGameListRow(game: GameEntity, onOpen: () -> Unit, onPlay: () -> Unit) {
+private fun AmoledGameListRow(game: GameEntity, onOpen: () -> Unit, onPlay: () -> Unit) {
     val engine = EngineType.byId(game.engineTypeId)
-    val accent = Color(engine.accentHex)
     val artFile = remember(game.coverPath, game.iconPath) {
         listOfNotNull(game.coverPath, game.iconPath).map { File(it) }.firstOrNull { it.isFile }
     }
-
-    WinPlayGlassCard(accentColor = accent, cornerRadius = 18.dp, onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(10.dp)) {
-            Box(modifier = Modifier.size(58.dp).clip(RoundedCornerShape(14.dp))) {
+    WinPlayGlassCard(cornerRadius = 12.dp, onClick = onOpen, modifier = Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(9.dp)) {
+            Box(modifier = Modifier.size(46.dp).clip(RoundedCornerShape(10.dp))) {
                 if (artFile != null) {
-                    AsyncImage(model = artFile, contentDescription = game.title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    AsyncImage(model = artFile, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                 } else {
-                    WinPlayProceduralCover(game.title, engine.shortBadge, accent, Modifier.fillMaxSize())
+                    WinPlayProceduralCover(game.title, engine.shortBadge, Color(engine.accentHex), Modifier.fillMaxSize())
                 }
             }
-            Spacer(Modifier.width(12.dp))
+            Spacer(Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
-                Text(game.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${engine.displayName} • ${game.engineVersion}", color = accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                Text(formatPlayTime(game.playTimeMs), color = WinPlayColors.TextSecondary, fontSize = 10.5.sp)
+                Text(game.title, color = Color.White, fontWeight = FontWeight.Medium, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("${engine.shortBadge} • ${game.engineVersion} • ${formatPlayTime(game.playTimeMs)}", color = WinPlayColors.TextSecondary, fontSize = 11.sp)
             }
             WinPlayPlasmaButton("Play", onPlay, icon = Icons.Rounded.PlayArrow, style = PlasmaButtonStyle.PRIMARY, compact = true)
         }

@@ -1,5 +1,9 @@
 package com.winplay.core
 
+import com.winplay.core.audit.AuditFinding
+import com.winplay.core.audit.AuditReport
+import com.winplay.core.audit.AuditSeverity
+import com.winplay.core.audit.WinPlayBugAuditor
 import com.winplay.core.plugin.InstalledPluginInfo
 import com.winplay.core.plugin.PluginHubRepository
 import com.winplay.core.plugin.PluginVersionMatcher
@@ -15,6 +19,7 @@ import com.winplay.core.scanner.EngineType
 import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayPerformanceProfile
+import com.winplay.sdk.WinPlayTouchLayout
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -240,5 +245,38 @@ class RuntimeAndFeaturesTest {
         assertTrue(shim.contains("unlimitedLife"))
         assertTrue(shim.contains("unlimitedGold"))
         assertTrue(shim.contains("renpy_exec"))
+    }
+
+    @Test
+    fun bugAuditorScoringTouchPresetsAndRenPyWrapperWorkProperly() {
+        val findings = listOf(
+            AuditFinding("1", "Storage", "All Files", "OK", AuditSeverity.PASS),
+            AuditFinding("2", "Ren'Py", "Missing Pack", "Install pack", AuditSeverity.BUG),
+            AuditFinding("3", "Mods", "Missing Mod", "Disable mod", AuditSeverity.WARNING)
+        )
+        val score = WinPlayBugAuditor.computeHealthScore(findings)
+        assertEquals(75, score)
+        val report = AuditReport(scorePercent = score, findings = findings)
+        assertEquals(1, report.bugCount)
+        assertEquals(1, report.warningCount)
+        assertEquals(1, report.passCount)
+        assertTrue(report.toPlainTextReport().contains("[BUG]"))
+
+        // Verify customizable touch layout presets & stealth cheat defaults
+        val vnLayout = WinPlayTouchLayout.visualNovelMinimal()
+        assertTrue(vnLayout.controls.none { it.isDpad })
+        assertTrue(WinPlayTouchLayout.compactThumb().controls.any { it.isDpad })
+        assertFalse(WinPlayTouchLayout.hiddenTouchOnly().enabled)
+
+        val stealth = WinPlayCheatProfile()
+        assertTrue(stealth.stealthCornerOpacity <= 0.25f)
+        assertEquals("TOP_RIGHT", stealth.stealthCornerPosition)
+
+        // Verify Ren'Py nested wrapper folder unwrapping in RenPyWebPackBuilder
+        val wrapperRoot = tempFolder.newFolder("WrappedVN")
+        val innerGame = File(wrapperRoot, "ActualGame/game").apply { mkdirs() }
+        val found = RenPyWebPackBuilder.findPosixGameDir(wrapperRoot)
+        assertNotNull(found)
+        assertEquals(innerGame.canonicalPath, found!!.canonicalPath)
     }
 }

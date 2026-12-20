@@ -9,6 +9,8 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.winplay.core.WinPlayApp
+import com.winplay.core.audit.AuditReport
+import com.winplay.core.audit.WinPlayBugAuditor
 import com.winplay.core.data.db.CrashLogEntity
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.data.db.ModEntryEntity
@@ -85,6 +87,12 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _auditReport = MutableStateFlow<AuditReport?>(null)
+    val auditReport: StateFlow<AuditReport?> = _auditReport.asStateFlow()
+
+    private val _auditRunning = MutableStateFlow(false)
+    val auditRunning: StateFlow<Boolean> = _auditRunning.asStateFlow()
 
     init {
         refreshEnvironment()
@@ -369,5 +377,56 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
     fun setAmbientAnimations(v: Boolean) = viewModelScope.launch { app.settingsStore.setAmbientAnimations(v) }
     fun setGlobalCheatProfile(profile: WinPlayCheatProfile) = viewModelScope.launch {
         app.settingsStore.setGlobalCheatProfile(profile)
+    }
+
+    // ---- Automated Bug Auditor ----
+
+    fun runBugAudit() {
+        viewModelScope.launch {
+            _auditRunning.value = true
+            val crashes = withContext(Dispatchers.IO) { repo.getAllRecentCrashes() }
+            val report = WinPlayBugAuditor.runFullAudit(
+                context = app,
+                games = games.value,
+                mods = allMods.value,
+                snapshots = allSnapshots.value,
+                crashes = crashes,
+                runtimePackManager = app.runtimePacks
+            )
+            _auditReport.value = report
+            _auditRunning.value = false
+        }
+    }
+
+    fun dismissAuditReport() {
+        _auditReport.value = null
+    }
+
+    fun cleanBrokenSaves() {
+        viewModelScope.launch(Dispatchers.IO) {
+            var cleaned = 0
+            allSnapshots.value.forEach { snap ->
+                if (!com.winplay.core.plugin.RuntimePackManager.isValidZipOrApkFile(File(snap.zipPath))) {
+                    repo.deleteSnapshot(snap)
+                    cleaned++
+                }
+            }
+            _statusMessage.value = "Removed $cleaned corrupted/missing save entry(ies)"
+            runBugAudit()
+        }
+    }
+
+    fun disableMissingMods() {
+        viewModelScope.launch(Dispatchers.IO) {
+            var count = 0
+            allMods.value.forEach { mod ->
+                if (mod.enabled && !File(mod.modDirPath).isDirectory) {
+                    repo.setModEnabled(mod.id, false)
+                    count++
+                }
+            }
+            _statusMessage.value = "Disabled $count missing mod folder(s)"
+            runBugAudit()
+        }
     }
 }

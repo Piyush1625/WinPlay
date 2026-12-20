@@ -2,6 +2,7 @@ package com.winplay.core.data.repo
 
 import android.content.Context
 import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import com.winplay.core.data.db.CrashLogEntity
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.data.db.ModEntryEntity
@@ -69,17 +70,82 @@ class GameLibraryRepository(
             FolderFirstScanner.scanLibraryParent(dir)
         } else {
             listOfNotNull(FolderFirstScanner.scanDirectory(dir))
+        }.ifEmpty {
+            listOfNotNull(detectViaSafFallback(treeUri, dir))
         }
 
         if (signatures.isEmpty()) {
             return@withContext ImportSummary(
                 emptyList(),
-                "No supported engine signature found in '${dir.name}' (RPG Maker, Ren'Py, Godot, Flash, HTML5/WebGL, or Windows .exe)."
+                "No supported engine signature found in '${dir.name}'. Grant 'All Files Access' in Config if Android hid game files."
             )
         }
 
         val added = signatures.map { sig -> persistSignature(sig, treeUri.toString()) }
         ImportSummary(added)
+    }
+
+    private fun detectViaSafFallback(treeUri: Uri, posixDir: File): DetectedGameSignature? {
+        val root = DocumentFile.fromTreeUri(context, treeUri) ?: return null
+        val children = root.listFiles()
+        val namesLower = children.mapNotNull { it.name?.lowercase() }.toSet()
+        val title = root.name ?: posixDir.name
+
+        // 1. RPG Maker MV / MZ via SAF
+        val wwwDoc = children.firstOrNull { it.isDirectory && it.name.equals("www", true) }
+        val contentDoc = wwwDoc ?: root
+        val contentChildren = contentDoc.listFiles()
+        val jsDoc = contentChildren.firstOrNull { it.isDirectory && it.name.equals("js", true) }
+        val dataDoc = contentChildren.firstOrNull { it.isDirectory && it.name.equals("data", true) }
+        val jsFiles = jsDoc?.listFiles()?.mapNotNull { it.name?.lowercase() }.orEmpty()
+        val dataFiles = dataDoc?.listFiles()?.mapNotNull { it.name?.lowercase() }.orEmpty()
+        if ("rmmz_core.js" in jsFiles || "rpg_core.js" in jsFiles || "system.json" in dataFiles) {
+            val isMz = "rmmz_core.js" in jsFiles || (wwwDoc == null && "rpg_core.js" !in jsFiles)
+            val prefix = if (wwwDoc != null) "www/" else ""
+            return DetectedGameSignature(
+                title = title,
+                rootDir = posixDir,
+                engineType = if (isMz) EngineType.RPG_MAKER_MZ else EngineType.RPG_MAKER_MV,
+                engineVersion = if (isMz) "rmmz-1.x" else "rmmv-1.6",
+                entryRelativePath = "${prefix}index.html",
+                iconPath = null,
+                coverPath = null,
+                confidenceReason = "Detected via Android SAF bridge"
+            )
+        }
+
+        // 2. Ren'Py via SAF
+        val gameDoc = children.firstOrNull { it.isDirectory && it.name.equals("game", true) }
+        if (gameDoc != null) {
+            val gameFiles = gameDoc.listFiles().mapNotNull { it.name?.lowercase() }
+            if (gameFiles.any { it.endsWith(".rpy") || it.endsWith(".rpyc") || it.endsWith(".rpa") } || "renpy" in namesLower) {
+                return DetectedGameSignature(
+                    title = title,
+                    rootDir = posixDir,
+                    engineType = EngineType.RENPY_8,
+                    engineVersion = "renpy-8.3",
+                    entryRelativePath = "game",
+                    iconPath = null,
+                    coverPath = null,
+                    confidenceReason = "Detected Ren'Py game/ via SAF bridge"
+                )
+            }
+        }
+
+        // 3. HTML5 index.html via SAF
+        if ("index.html" in namesLower) {
+            return DetectedGameSignature(
+                title = title,
+                rootDir = posixDir,
+                engineType = EngineType.HTML5_WEB,
+                engineVersion = "html5",
+                entryRelativePath = "index.html",
+                iconPath = null,
+                coverPath = null,
+                confidenceReason = "Detected HTML5 index.html via SAF bridge"
+            )
+        }
+        return null
     }
 
     suspend fun importZipUri(zipUri: Uri, displayName: String?): ImportSummary = withContext(Dispatchers.IO) {
@@ -132,7 +198,11 @@ class GameLibraryRepository(
             debugMode = existing?.debugMode ?: false,
             touchLayoutJson = existing?.touchLayoutJson ?: WinPlayJson.encodeToString(
                 WinPlayTouchLayout.serializer(),
-                WinPlayTouchLayout.defaultLayout()
+                if (sig.engineType == EngineType.RENPY_8 || sig.engineType == EngineType.RENPY_7) {
+                    WinPlayTouchLayout.visualNovelMinimal()
+                } else {
+                    WinPlayTouchLayout.defaultLayout()
+                }
             ),
             gamepadProfileJson = existing?.gamepadProfileJson ?: WinPlayJson.encodeToString(
                 WinPlayGamepadProfile.serializer(),
@@ -307,6 +377,7 @@ class GameLibraryRepository(
     // ---- Crash Logs ----
 
     fun observeCrashLogs(gameId: String): Flow<List<CrashLogEntity>> = crashDao.observeForGame(gameId)
+    suspend fun getAllRecentCrashes(): List<CrashLogEntity> = crashDao.getRecentAll()
 
     suspend fun saveCrashLog(gameId: String, engineId: String, summary: String, traceback: String) {
         crashDao.insert(

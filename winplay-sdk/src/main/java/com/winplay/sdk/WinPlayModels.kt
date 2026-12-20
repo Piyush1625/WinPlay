@@ -62,81 +62,52 @@ data class TouchControlSpec(
 @Serializable
 data class WinPlayTouchLayout(
     val enabled: Boolean = true,
-    val opacity: Float = 0.62f,
+    val opacity: Float = 0.55f,
     val hapticFeedback: Boolean = true,
     val autoHideOnGamepad: Boolean = true,
-    val twoFingerSwipeLeftAction: String = "F5",   // Quick-skip / Reload
-    val twoFingerSwipeRightAction: String = "Escape", // Menu / Cancel
+    val snapToGrid: Boolean = true,
+    val twoFingerSwipeLeftAction: String = "F5",
+    val twoFingerSwipeRightAction: String = "Escape",
     val controls: List<TouchControlSpec> = defaultControls()
 ) {
     companion object {
         fun defaultControls(): List<TouchControlSpec> = listOf(
-            TouchControlSpec(
-                id = "dpad",
-                label = "D-PAD",
-                xFraction = 0.13f,
-                yFraction = 0.72f,
-                scale = 1.05f,
-                domKey = "DPAD",
-                legacyKeyCode = 0,
-                isDpad = true
-            ),
-            TouchControlSpec(
-                id = "btn_a",
-                label = "A / OK",
-                xFraction = 0.88f,
-                yFraction = 0.76f,
-                scale = 1.0f,
-                domKey = "z",
-                legacyKeyCode = 90
-            ),
-            TouchControlSpec(
-                id = "btn_b",
-                label = "B / ESC",
-                xFraction = 0.78f,
-                yFraction = 0.84f,
-                scale = 0.96f,
-                domKey = "x",
-                legacyKeyCode = 88
-            ),
-            TouchControlSpec(
-                id = "btn_x",
-                label = "SHIFT",
-                xFraction = 0.78f,
-                yFraction = 0.64f,
-                scale = 0.88f,
-                domKey = "Shift",
-                legacyKeyCode = 16
-            ),
-            TouchControlSpec(
-                id = "btn_y",
-                label = "MENU",
-                xFraction = 0.88f,
-                yFraction = 0.56f,
-                scale = 0.88f,
-                domKey = "Escape",
-                legacyKeyCode = 27
-            ),
-            TouchControlSpec(
-                id = "btn_qsave",
-                label = "SAVE",
-                xFraction = 0.50f,
-                yFraction = 0.90f,
-                scale = 0.80f,
-                domKey = "F6",
-                legacyKeyCode = 117,
-                isMacro = true
-            ),
-            TouchControlSpec(
-                id = "btn_skip",
-                label = "CTRL",
-                xFraction = 0.62f,
-                yFraction = 0.90f,
-                scale = 0.80f,
-                domKey = "Control",
-                legacyKeyCode = 17,
-                isMacro = true
+            TouchControlSpec("dpad", "D-PAD", 0.13f, 0.72f, 1.0f, "DPAD", 0, isDpad = true),
+            TouchControlSpec("btn_a", "A / OK", 0.88f, 0.76f, 0.96f, "z", 90),
+            TouchControlSpec("btn_b", "B / ESC", 0.78f, 0.84f, 0.92f, "x", 88),
+            TouchControlSpec("btn_x", "SHIFT", 0.78f, 0.64f, 0.85f, "Shift", 16),
+            TouchControlSpec("btn_y", "MENU", 0.88f, 0.56f, 0.85f, "Escape", 27),
+            TouchControlSpec("btn_qsave", "SAVE", 0.50f, 0.90f, 0.78f, "F6", 117, isMacro = true),
+            TouchControlSpec("btn_skip", "CTRL", 0.62f, 0.90f, 0.78f, "Control", 17, isMacro = true)
+        )
+
+        fun visualNovelMinimal(): WinPlayTouchLayout = WinPlayTouchLayout(
+            enabled = true,
+            opacity = 0.45f,
+            controls = listOf(
+                TouchControlSpec("btn_a", "NEXT", 0.90f, 0.82f, 0.90f, "Enter", 13),
+                TouchControlSpec("btn_y", "MENU", 0.90f, 0.64f, 0.82f, "Escape", 27),
+                TouchControlSpec("btn_skip", "SKIP", 0.78f, 0.84f, 0.80f, "Control", 17, isMacro = true),
+                TouchControlSpec("btn_qsave", "SAVE", 0.10f, 0.84f, 0.80f, "F6", 117, isMacro = true),
+                TouchControlSpec("btn_hide", "HIDE", 0.22f, 0.84f, 0.78f, "h", 72, isMacro = true)
             )
+        )
+
+        fun compactThumb(): WinPlayTouchLayout = WinPlayTouchLayout(
+            enabled = true,
+            opacity = 0.50f,
+            controls = listOf(
+                TouchControlSpec("dpad", "D-PAD", 0.12f, 0.76f, 0.84f, "DPAD", 0, isDpad = true),
+                TouchControlSpec("btn_a", "OK", 0.89f, 0.78f, 0.82f, "z", 90),
+                TouchControlSpec("btn_b", "BACK", 0.79f, 0.84f, 0.78f, "x", 88),
+                TouchControlSpec("btn_y", "MENU", 0.89f, 0.61f, 0.75f, "Escape", 27)
+            )
+        )
+
+        fun hiddenTouchOnly(): WinPlayTouchLayout = WinPlayTouchLayout(
+            enabled = false,
+            opacity = 0.45f,
+            controls = defaultControls()
         )
 
         fun defaultLayout(): WinPlayTouchLayout = WinPlayTouchLayout()
@@ -216,7 +187,11 @@ data class WinPlayCheatProfile(
     val walkThroughWalls: Boolean = false,
     val speedMultiplier: Float = 1.0f,
     val renpyDevConsole: Boolean = false,
-    val renpyForceSkip: Boolean = false
+    val renpyForceSkip: Boolean = false,
+    /** Stealth in-game corner trigger opacity (0.05..0.85) — kept nearly invisible by default. */
+    val stealthCornerOpacity: Float = 0.16f,
+    /** Corner placement: TOP_RIGHT, TOP_LEFT, BOTTOM_RIGHT, BOTTOM_LEFT. */
+    val stealthCornerPosition: String = "TOP_RIGHT"
 )
 
 /**

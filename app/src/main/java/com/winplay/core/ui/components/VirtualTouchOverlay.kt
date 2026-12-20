@@ -17,19 +17,25 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,22 +54,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.winplay.core.ui.theme.WinPlayColors
 import com.winplay.sdk.TouchControlSpec
 import com.winplay.sdk.WinPlayTouchLayout
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pro-Grade Multi-Touch Virtual Gamepad & Drag-and-Drop Visual Layout Editor.
+ * Pure AMOLED Multi-Touch Virtual Gamepad & Full Interactive Button Customizer.
  *
  * Play Mode:
- * - True multi-touch: hold D-Pad with left thumb while tapping Action/Shift buttons with right thumb.
- * - Consumes touch events strictly on control hitboxes so empty screen space passes through
- *   untouched to WebView (essential for point-and-click Visual Novels & RPG Maker touch movement).
+ * - True multi-touch with minimal monochrome glass buttons; empty space passes directly to the game.
  *
- * Edit Mode:
- * - Drag any button anywhere on screen (persisted as normalized `0..1` coordinates across rotations).
- * - Tap any button to select it and tune its individual Scale, Visibility, and Global Opacity.
+ * Customize Mode (`isEditing = true`):
+ * - Drag any button to reposition (optional grid snapping).
+ * - Tap any button to adjust individual scale, toggle visibility, or remove custom buttons.
+ * - Adjust global opacity (`10%–100%`), add new macro keys (`Space`, `Enter`, `F5`, `F9`, `Tab`, `H`),
+ *   or switch between 1-tap presets (`RPG Full`, `VN Minimal`, `Compact`, `Touch Only`).
  */
 @Composable
 fun VirtualTouchOverlay(
@@ -82,6 +89,10 @@ fun VirtualTouchOverlay(
     val view = LocalView.current
     val density = LocalDensity.current
     var selectedControlId by remember(isEditing) { mutableStateOf<String?>(null) }
+    var showAddKeyDialog by remember { mutableStateOf(false) }
+
+    fun snapValue(v: Float): Float =
+        if (layout.snapToGrid) (v * 50f).roundToInt() / 50f else v
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
@@ -90,16 +101,16 @@ fun VirtualTouchOverlay(
         val visibleControls = if (isEditing) layout.controls else layout.controls.filter { it.visible }
 
         visibleControls.forEach { spec ->
-            val baseSizeDp = if (spec.isDpad) 144.dp else if (spec.isMacro) 56.dp else 64.dp
+            val baseSizeDp = if (spec.isDpad) 136.dp else if (spec.isMacro) 52.dp else 58.dp
             val scaledSizeDp = baseSizeDp * spec.scale.coerceIn(0.6f, 1.6f)
             val sizePx = with(density) { scaledSizeDp.toPx() }
             val offsetX = (spec.xFraction * widthPx - sizePx / 2f).roundToInt()
             val offsetY = (spec.yFraction * heightPx - sizePx / 2f).roundToInt()
             val isSelected = isEditing && selectedControlId == spec.id
             val controlAlpha = when {
-                isEditing && !spec.visible -> 0.25f
+                isEditing && !spec.visible -> 0.22f
                 isEditing -> 0.92f
-                else -> layout.opacity.coerceIn(0.15f, 1f)
+                else -> layout.opacity.coerceIn(0.10f, 1f)
             }
 
             if (spec.isDpad) {
@@ -116,8 +127,8 @@ fun VirtualTouchOverlay(
                         val updated = layout.controls.map { c ->
                             if (c.id == spec.id) {
                                 c.copy(
-                                    xFraction = ((c.xFraction * widthPx + dx) / widthPx).coerceIn(0.06f, 0.94f),
-                                    yFraction = ((c.yFraction * heightPx + dy) / heightPx).coerceIn(0.08f, 0.94f)
+                                    xFraction = snapValue(((c.xFraction * widthPx + dx) / widthPx).coerceIn(0.06f, 0.94f)),
+                                    yFraction = snapValue(((c.yFraction * heightPx + dy) / heightPx).coerceIn(0.10f, 0.94f))
                                 )
                             } else c
                         }
@@ -144,8 +155,8 @@ fun VirtualTouchOverlay(
                         val updated = layout.controls.map { c ->
                             if (c.id == spec.id) {
                                 c.copy(
-                                    xFraction = ((c.xFraction * widthPx + dx) / widthPx).coerceIn(0.05f, 0.95f),
-                                    yFraction = ((c.yFraction * heightPx + dy) / heightPx).coerceIn(0.06f, 0.95f)
+                                    xFraction = snapValue(((c.xFraction * widthPx + dx) / widthPx).coerceIn(0.05f, 0.95f)),
+                                    yFraction = snapValue(((c.yFraction * heightPx + dy) / heightPx).coerceIn(0.08f, 0.95f))
                                 )
                             } else c
                         }
@@ -157,22 +168,22 @@ fun VirtualTouchOverlay(
             }
         }
 
-        // Floating Visual Layout Editor Inspector Bar
+        // Pure AMOLED Floating Button Customizer Toolbar
         if (isEditing) {
             val selected = layout.controls.firstOrNull { it.id == selectedControlId }
             Surface(
-                color = Color(0xEE0D121F),
-                shape = RoundedCornerShape(18.dp),
-                tonalElevation = 8.dp,
+                color = Color(0xF508080A),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 12.dp, start = 16.dp, end = 16.dp)
-                    .border(1.dp, Color(0x6622D3EE), RoundedCornerShape(18.dp))
+                    .padding(top = 10.dp, start = 12.dp, end = 12.dp)
+                    .border(1.dp, WinPlayColors.HairlineStrong, RoundedCornerShape(14.dp))
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 10.dp)
-                        .fillMaxWidth(0.92f)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .fillMaxWidth(0.95f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -180,57 +191,87 @@ fun VirtualTouchOverlay(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (selected != null) "Editing: ${selected.label}" else "Visual Layout Editor — Drag any control",
-                            color = Color(0xFF22D3EE),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
+                            text = if (selected != null) "Selected: ${selected.label}" else "Drag buttons to adjust",
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            IconButton(onClick = { showAddKeyDialog = true }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Add Button", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
                             if (selected != null) {
-                                IconButton(onClick = {
-                                    val updated = layout.controls.map { c ->
-                                        if (c.id == selected.id) c.copy(visible = !c.visible) else c
-                                    }
-                                    onLayoutChanged(layout.copy(controls = updated))
-                                }) {
+                                IconButton(
+                                    onClick = {
+                                        val updated = layout.controls.map { c ->
+                                            if (c.id == selected.id) c.copy(visible = !c.visible) else c
+                                        }
+                                        onLayoutChanged(layout.copy(controls = updated))
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
                                     Icon(
                                         imageVector = if (selected.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
                                         contentDescription = "Toggle visibility",
-                                        tint = Color.White
+                                        tint = Color.White,
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
+                                if (!selected.isDpad) {
+                                    IconButton(
+                                        onClick = {
+                                            onLayoutChanged(layout.copy(controls = layout.controls.filterNot { it.id == selected.id }))
+                                            selectedControlId = null
+                                        },
+                                        modifier = Modifier.size(32.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = WinPlayColors.StatusRed, modifier = Modifier.size(17.dp))
+                                    }
+                                }
                             }
-                            IconButton(onClick = {
-                                onLayoutChanged(WinPlayTouchLayout.defaultLayout())
-                                selectedControlId = null
-                            }) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = "Reset layout", tint = Color(0xFF94A3B8))
+                            IconButton(
+                                onClick = {
+                                    onLayoutChanged(WinPlayTouchLayout.defaultLayout())
+                                    selectedControlId = null
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = "Reset", tint = WinPlayColors.TextSecondary, modifier = Modifier.size(17.dp))
                             }
                             Spacer(Modifier.width(4.dp))
                             WinPlayPlasmaButton(
                                 text = "Save",
                                 onClick = onFinishEditing,
                                 icon = Icons.Rounded.Check,
-                                style = PlasmaButtonStyle.EMERALD,
+                                style = PlasmaButtonStyle.PRIMARY,
                                 compact = true
                             )
                         }
+                    }
+
+                    // 1-Tap Layout Presets Strip
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item { WinPlayFilterPill("RPG Full", false, { onLayoutChanged(WinPlayTouchLayout.defaultLayout()); selectedControlId = null }) }
+                        item { WinPlayFilterPill("VN Minimal", false, { onLayoutChanged(WinPlayTouchLayout.visualNovelMinimal()); selectedControlId = null }) }
+                        item { WinPlayFilterPill("Compact", false, { onLayoutChanged(WinPlayTouchLayout.compactThumb()); selectedControlId = null }) }
+                        item { WinPlayFilterPill("Hide All", !layout.enabled, { onLayoutChanged(layout.copy(enabled = !layout.enabled)) }) }
                     }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Opacity", color = Color(0xFFCBD5E1), fontSize = 11.sp, modifier = Modifier.width(56.dp))
+                        Text("Opacity ${(layout.opacity * 100).roundToInt()}%", color = WinPlayColors.TextSecondary, fontSize = 10.5.sp, modifier = Modifier.width(68.dp))
                         Slider(
                             value = layout.opacity,
                             onValueChange = { onLayoutChanged(layout.copy(opacity = it)) },
-                            valueRange = 0.2f..1.0f,
-                            modifier = Modifier.weight(1f).height(28.dp)
+                            valueRange = 0.10f..1.0f,
+                            colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White),
+                            modifier = Modifier.weight(1f).height(24.dp)
                         )
                         if (selected != null) {
-                            Spacer(Modifier.width(12.dp))
-                            Text("Scale", color = Color(0xFFCBD5E1), fontSize = 11.sp, modifier = Modifier.width(40.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Size ${(selected.scale * 100).roundToInt()}%", color = WinPlayColors.TextSecondary, fontSize = 10.5.sp, modifier = Modifier.width(56.dp))
                             Slider(
                                 value = selected.scale,
                                 onValueChange = { newScale ->
@@ -239,14 +280,64 @@ fun VirtualTouchOverlay(
                                     }
                                     onLayoutChanged(layout.copy(controls = updated))
                                 },
-                                valueRange = 0.65f..1.5f,
-                                modifier = Modifier.weight(1f).height(28.dp)
+                                valueRange = 0.60f..1.55f,
+                                colors = SliderDefaults.colors(thumbColor = WinPlayColors.AccentBlue, activeTrackColor = WinPlayColors.AccentBlue),
+                                modifier = Modifier.weight(1f).height(24.dp)
                             )
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showAddKeyDialog) {
+        val addableKeys = listOf(
+            Triple("SPACE", " ", 32),
+            Triple("ENTER", "Enter", 13),
+            Triple("TAB", "Tab", 9),
+            Triple("F5", "F5", 116),
+            Triple("F9", "F9", 120),
+            Triple("HIDE", "h", 72),
+            Triple("SKIP", "Control", 17),
+            Triple("SHIFT", "Shift", 16),
+            Triple("PAGEUP", "PageUp", 33),
+            Triple("PAGEDN", "PageDown", 34)
+        )
+        AlertDialog(
+            onDismissRequest = { showAddKeyDialog = false },
+            containerColor = WinPlayColors.SurfaceLow,
+            title = { Text("Add Custom Button", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) },
+            text = {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(addableKeys) { (label, domKey, keyCode) ->
+                        WinPlayFilterPill(
+                            label = label,
+                            selected = false,
+                            onClick = {
+                                val newId = "custom_${label.lowercase()}_${System.currentTimeMillis() % 1000}"
+                                val newSpec = TouchControlSpec(
+                                    id = newId,
+                                    label = label,
+                                    xFraction = 0.50f,
+                                    yFraction = 0.50f,
+                                    scale = 0.82f,
+                                    domKey = domKey,
+                                    legacyKeyCode = keyCode,
+                                    isMacro = true
+                                )
+                                onLayoutChanged(layout.copy(enabled = true, controls = layout.controls + newSpec))
+                                selectedControlId = newId
+                                showAddKeyDialog = false
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAddKeyDialog = false }) { Text("Close") }
+            }
+        )
     }
 }
 
@@ -318,7 +409,7 @@ private fun VirtualDpadControl(
         }
     }
 
-    val ringBorder = if (isSelected) Color(0xFF22D3EE) else Color(0x8894A3B8)
+    val ringBorder = if (isSelected) Color.White else Color.White.copy(alpha = 0.28f)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -326,47 +417,26 @@ private fun VirtualDpadControl(
             .size(sizeDp)
             .alpha(alpha)
             .clip(CircleShape)
-            .background(Color(0x660B1120))
-            .border(if (isSelected) 2.5.dp else 1.5.dp, ringBorder, CircleShape)
+            .background(Color(0x88000000))
+            .border(if (isSelected) 2.dp else 1.dp, ringBorder, CircleShape)
             .then(gestureMod)
     ) {
-        // Cross arms indicator
         Box(
             modifier = Modifier
-                .size(width = sizeDp * 0.28f, height = sizeDp * 0.78f)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0x5522D3EE))
+                .size(width = sizeDp * 0.26f, height = sizeDp * 0.74f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.White.copy(alpha = 0.14f))
         )
         Box(
             modifier = Modifier
-                .size(width = sizeDp * 0.78f, height = sizeDp * 0.28f)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0x5522D3EE))
+                .size(width = sizeDp * 0.74f, height = sizeDp * 0.26f)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.White.copy(alpha = 0.14f))
         )
-        Text(
-            text = "▲",
-            color = if ("ArrowUp" in activeDirs) Color(0xFF22D3EE) else Color.White,
-            fontSize = 13.sp,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-        )
-        Text(
-            text = "▼",
-            color = if ("ArrowDown" in activeDirs) Color(0xFF22D3EE) else Color.White,
-            fontSize = 13.sp,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp)
-        )
-        Text(
-            text = "◀",
-            color = if ("ArrowLeft" in activeDirs) Color(0xFF22D3EE) else Color.White,
-            fontSize = 13.sp,
-            modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp)
-        )
-        Text(
-            text = "▶",
-            color = if ("ArrowRight" in activeDirs) Color(0xFF22D3EE) else Color.White,
-            fontSize = 13.sp,
-            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp)
-        )
+        Text("▲", color = if ("ArrowUp" in activeDirs) Color.White else Color.White.copy(alpha = 0.7f), fontSize = 11.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp))
+        Text("▼", color = if ("ArrowDown" in activeDirs) Color.White else Color.White.copy(alpha = 0.7f), fontSize = 11.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
+        Text("◀", color = if ("ArrowLeft" in activeDirs) Color.White else Color.White.copy(alpha = 0.7f), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp))
+        Text("▶", color = if ("ArrowRight" in activeDirs) Color.White else Color.White.copy(alpha = 0.7f), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterEnd).padding(end = 10.dp))
     }
 }
 
@@ -410,16 +480,15 @@ private fun VirtualActionButton(
         }
     }
 
-    val shape = if (spec.isMacro) RoundedCornerShape(14.dp) else CircleShape
+    val shape = if (spec.isMacro) RoundedCornerShape(10.dp) else CircleShape
     val bgColor = when {
-        pressed -> Color(0xCC22D3EE)
-        spec.isMacro -> Color(0x771E293B)
-        else -> Color(0x8810182C)
+        pressed -> Color.White
+        else -> Color(0x9908080A)
     }
     val borderColor = when {
-        isSelected -> Color(0xFF22D3EE)
+        isSelected -> Color.White
         pressed -> Color.White
-        else -> Color(0x996366F1)
+        else -> Color.White.copy(alpha = 0.32f)
     }
 
     Box(
@@ -429,15 +498,14 @@ private fun VirtualActionButton(
             .alpha(alpha)
             .clip(shape)
             .background(bgColor)
-            .border(if (isSelected) 2.5.dp else 1.5.dp, borderColor, shape)
+            .border(if (isSelected) 2.dp else 1.dp, borderColor, shape)
             .then(gestureMod)
     ) {
         Text(
             text = spec.label,
-            color = if (pressed) Color(0xFF07090F) else Color.White,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            fontSize = if (spec.label.length > 5) 10.sp else 12.sp,
+            color = if (pressed) Color.Black else Color.White,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = if (spec.label.length > 5) 9.5.sp else 11.sp,
             maxLines = 1
         )
     }

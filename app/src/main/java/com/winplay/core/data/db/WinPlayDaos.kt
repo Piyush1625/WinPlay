@@ -78,6 +78,9 @@ interface CrashLogDao {
     @Query("SELECT * FROM crash_logs WHERE gameId = :gameId ORDER BY createdAtMs DESC LIMIT 20")
     fun observeForGame(gameId: String): Flow<List<CrashLogEntity>>
 
+    @Query("SELECT * FROM crash_logs ORDER BY createdAtMs DESC LIMIT 50")
+    suspend fun getRecentAll(): List<CrashLogEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: CrashLogEntity)
 

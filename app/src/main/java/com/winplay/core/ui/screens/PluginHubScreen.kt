@@ -16,16 +16,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.CloudDone
-import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Refresh
@@ -35,7 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,21 +47,21 @@ import com.winplay.core.plugin.PluginHubItem
 import com.winplay.core.plugin.PluginInstallStatus
 import com.winplay.core.ui.components.PlasmaButtonStyle
 import com.winplay.core.ui.components.WinPlayAnimatedProgressBar
-import com.winplay.core.ui.components.WinPlayFilterPill
 import com.winplay.core.ui.components.WinPlayGlassCard
+import com.winplay.core.ui.components.WinPlayGroupDivider
+import com.winplay.core.ui.components.WinPlayGroupedCard
 import com.winplay.core.ui.components.WinPlayPlasmaButton
 import com.winplay.core.ui.components.WinPlaySectionHeader
+import com.winplay.core.ui.components.WinPlaySegmentedBar
 import com.winplay.core.ui.theme.WinPlayColors
 import com.winplay.core.ui.theme.formatByteSize
 import com.winplay.core.ui.theme.formatSpeed
 import com.winplay.sdk.WinPlayPluginCatalogEntry
 
 /**
- * Zero-Redirect Direct In-App Engine & Plugin Hub.
- *
- * Every Runtime Pack (Ren'Py 8.3/8.6, Ren'Py 7.8, Ruffle Offline Flash) downloads & unpacks
- * 100% inside WinPlay with live MB/s progress, and every Native APK (mkxp-z, EasyRPG, Godot 4/3,
- * Ren'Py Native Port) downloads directly inside WinPlay and invokes Android's Package Installer!
+ * Pure Black AMOLED Engine & Plugin Hub.
+ * Explicitly displays BOTH Built-In Core Engines (RPG Maker MV, RPG Maker MZ, HTML5, Flash)
+ * AND Direct In-App Downloadable Packs/APKs (Ren'Py 8.3/8.6/7.8, mkxp-z, EasyRPG, Ruffle, Godot 4/3).
  */
 @Composable
 fun PluginHubScreen(
@@ -80,19 +75,19 @@ fun PluginHubScreen(
     onCancelDownload: () -> Unit,
     onUninstallRuntimePack: (String, String) -> Unit
 ) {
-    var categoryFilter by remember { mutableStateOf("ALL") }
+    var segIndex by remember { mutableIntStateOf(0) }
 
-    val filtered = remember(items, categoryFilter) {
-        when (categoryFilter) {
-            "INSTANT" -> items.filter { it.entry.packageType == "RUNTIME_PACK" }
-            "NATIVE_APK" -> items.filter { it.entry.packageType != "RUNTIME_PACK" }
-            "INSTALLED" -> items.filter { it.status != PluginInstallStatus.NOT_INSTALLED }
+    val filtered = remember(items, segIndex) {
+        when (segIndex) {
+            1 -> items.filter { it.entry.engineId.startsWith("renpy") || it.entry.packageType == "RUNTIME_PACK" }
+            2 -> items.filter { it.entry.engineId in setOf("mkxp_z", "easyrpg", "godot_4", "godot_3") }
+            3 -> items.filter { it.status != PluginInstallStatus.NOT_INSTALLED }
             else -> items
         }
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 124.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier
             .fillMaxSize()
@@ -100,76 +95,44 @@ fun PluginHubScreen(
     ) {
         item {
             WinPlaySectionHeader(
-                eyebrow = "Direct In-App Engine Store",
-                title = "Plugin Hub",
-                accent = WinPlayColors.HyperViolet,
+                eyebrow = "${installedPlugins.size + 4} engines ready • ${if (hubOnline) "Synced" else "Direct catalog"}",
+                title = "Engines & Plugins",
                 trailing = {
-                    IconButton(onClick = onRefresh) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = WinPlayColors.PlasmaCyan)
+                    IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Refresh", tint = Color.White, modifier = Modifier.size(19.dp))
                     }
                 }
             )
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(
-                    imageVector = if (hubOnline) Icons.Rounded.CloudDone else Icons.Rounded.CloudOff,
-                    contentDescription = null,
-                    tint = if (hubOnline) WinPlayColors.NeonMint else WinPlayColors.CheatGold,
-                    modifier = Modifier.size(15.dp)
-                )
-                Text(
-                    text = "${installedPlugins.size} installed • Direct Download Ready (Zero Browser Redirects)",
-                    color = WinPlayColors.TextSecondary,
-                    fontSize = 11.5.sp
-                )
-            }
             if (loading) {
                 Spacer(Modifier.height(8.dp))
-                WinPlayAnimatedProgressBar(progress = 0.6f, accent = WinPlayColors.HyperViolet)
+                WinPlayAnimatedProgressBar(progress = 0.55f, accent = WinPlayColors.AccentWhite)
             }
         }
 
-        // Category Filter Strip
+        // Built-In Engines Section (Clearly shows RPG Maker MV, RPG Maker MZ, HTML5 & Flash!)
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { WinPlayFilterPill("All (${items.size})", categoryFilter == "ALL", { categoryFilter = "ALL" }, WinPlayColors.PlasmaCyan) }
-                item { WinPlayFilterPill("Instant In-App Packs", categoryFilter == "INSTANT", { categoryFilter = "INSTANT" }, WinPlayColors.NeonMint) }
-                item { WinPlayFilterPill("Native APKs", categoryFilter == "NATIVE_APK", { categoryFilter = "NATIVE_APK" }, WinPlayColors.HyperViolet) }
-                item { WinPlayFilterPill("Installed (${installedPlugins.size})", categoryFilter == "INSTALLED", { categoryFilter = "INSTALLED" }, WinPlayColors.CheatGold) }
+            WinPlayGroupedCard(title = "Built-In Core Engines (Pre-Installed & Active)") {
+                BuiltInEngineRow("RPG Maker MZ", "rmmz_core.js • Sync nw.js/fs + Live Cheats")
+                WinPlayGroupDivider()
+                BuiltInEngineRow("RPG Maker MV", "www/ & root layout • Sync nw.js/fs + Live Cheats")
+                WinPlayGroupDivider()
+                BuiltInEngineRow("HTML5 / Twine / Tyrano / Unity WebGL", "COOP/COEP + Brotli/Gzip + Live Cheats")
+                WinPlayGroupDivider()
+                BuiltInEngineRow("Adobe Flash (.swf)", "Built-in player + optional offline Ruffle pack below")
             }
         }
 
-        // Direct Download Info Banner
+        // Structured Segmented Filter
         item {
-            WinPlayGlassCard(accentColor = WinPlayColors.NeonMint, cornerRadius = 18.dp, modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(14.dp)
-                ) {
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(WinPlayColors.NeonMint.copy(alpha = 0.16f))
-                    ) {
-                        Icon(Icons.Rounded.Bolt, contentDescription = null, tint = WinPlayColors.NeonMint)
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("1-Tap Instant In-App Runtimes", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        Text(
-                            "Ren'Py 8.3, Ren'Py 7.8 & Ruffle Flash install right inside WinPlay in seconds — no sideloading needed. Native APKs also download & install directly in-app.",
-                            color = WinPlayColors.TextSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            }
+            WinPlaySegmentedBar(
+                options = listOf("All", "Ren'Py", "RPGM / Native", "Installed"),
+                selectedIndex = segIndex,
+                onSelect = { segIndex = it }
+            )
         }
 
         items(filtered, key = { it.entry.id }) { item ->
-            AetherPluginCard(
+            AmoledPluginCard(
                 item = item,
                 downloadState = downloadState,
                 onDownload = { onDownloadPlugin(item.entry) },
@@ -181,7 +144,26 @@ fun PluginHubScreen(
 }
 
 @Composable
-private fun AetherPluginCard(
+private fun BuiltInEngineRow(name: String, subtitle: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(name, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, color = WinPlayColors.TextSecondary, fontSize = 11.sp)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+            Text("Built-In", color = WinPlayColors.StatusGreen, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+private fun AmoledPluginCard(
     item: PluginHubItem,
     downloadState: PluginDownloadState,
     onDownload: () -> Unit,
@@ -190,7 +172,6 @@ private fun AetherPluginCard(
 ) {
     val entry = item.entry
     val isRuntimePack = entry.packageType == "RUNTIME_PACK"
-    val accent = if (isRuntimePack) WinPlayColors.NeonMint else WinPlayColors.HyperViolet
     val dlState = downloadState as? PluginDownloadState.Downloading
     val isDownloadingThis = dlState != null && dlState.pluginId == entry.id
     val extractState = downloadState as? PluginDownloadState.ExtractingOrVerifying
@@ -198,38 +179,22 @@ private fun AetherPluginCard(
     val anotherBusy = (downloadState is PluginDownloadState.Downloading || downloadState is PluginDownloadState.ExtractingOrVerifying) &&
         !isDownloadingThis && !isExtractingThis
 
-    WinPlayGlassCard(accentColor = accent, cornerRadius = 20.dp, modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    WinPlayGlassCard(cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(accent.copy(alpha = 0.16f))
-                                .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = if (isRuntimePack) "IN-APP PACK" else "NATIVE APK",
-                                color = accent,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                        Text(
-                            text = "v${entry.versionName} • ${formatByteSize(entry.sizeBytes)}",
-                            color = WinPlayColors.TextSecondary,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    Text(entry.displayName, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp)
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(entry.displayName, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "${if (isRuntimePack) "In-App Pack" else "Native APK"} • v${entry.versionName} • ${formatByteSize(entry.sizeBytes)}",
+                        color = WinPlayColors.TextSecondary,
+                        fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
 
                 when (item.status) {
@@ -237,25 +202,24 @@ private fun AetherPluginCard(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(WinPlayColors.NeonMint.copy(alpha = 0.16f))
-                                .border(1.dp, WinPlayColors.NeonMint.copy(alpha = 0.55f), CircleShape)
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WinPlayColors.StatusGreen.copy(alpha = 0.14f))
+                                .border(1.dp, WinPlayColors.StatusGreen.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = WinPlayColors.NeonMint, modifier = Modifier.size(13.dp))
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = WinPlayColors.StatusGreen, modifier = Modifier.size(12.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("READY", color = WinPlayColors.NeonMint, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Ready", color = WinPlayColors.StatusGreen, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                     PluginInstallStatus.UPDATE_AVAILABLE -> {
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(WinPlayColors.CheatGold.copy(alpha = 0.18f))
-                                .border(1.dp, WinPlayColors.CheatGold, CircleShape)
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(WinPlayColors.StatusGold.copy(alpha = 0.14f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
-                            Text("UPDATE", color = WinPlayColors.CheatGold, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Update", color = WinPlayColors.StatusGold, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                     PluginInstallStatus.NOT_INSTALLED -> Unit
@@ -266,7 +230,7 @@ private fun AetherPluginCard(
 
             if (isDownloadingThis && dlState != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    WinPlayAnimatedProgressBar(progress = dlState.progress, accent = accent)
+                    WinPlayAnimatedProgressBar(progress = dlState.progress, accent = WinPlayColors.AccentWhite)
                     Row(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -274,25 +238,24 @@ private fun AetherPluginCard(
                     ) {
                         Text(
                             text = "${formatByteSize(dlState.downloadedBytes)} / ${formatByteSize(dlState.totalBytes)} • ${formatSpeed(dlState.speedBytesPerSec)}",
-                            color = accent,
+                            color = WinPlayColors.TextPrimary,
                             fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
+                            fontFamily = FontFamily.Monospace
                         )
                         WinPlayPlasmaButton("Cancel", onCancel, icon = Icons.Rounded.Close, style = PlasmaButtonStyle.DANGER, compact = true)
                     }
                 }
             } else if (isExtractingThis && extractState != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    WinPlayAnimatedProgressBar(progress = 0.96f, accent = WinPlayColors.CheatGold)
-                    Text(extractState.stageLabel, color = WinPlayColors.CheatGold, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    WinPlayAnimatedProgressBar(progress = 0.96f, accent = WinPlayColors.StatusGold)
+                    Text(extractState.stageLabel, color = WinPlayColors.StatusGold, fontSize = 11.5.sp)
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     when (item.status) {
                         PluginInstallStatus.INSTALLED -> {
                             WinPlayPlasmaButton(
-                                text = if (isRuntimePack) "Reinstall Pack" else "Re-Download APK",
+                                text = "Reinstall",
                                 onClick = onDownload,
                                 icon = Icons.Rounded.Refresh,
                                 style = PlasmaButtonStyle.GHOST,
@@ -301,32 +264,20 @@ private fun AetherPluginCard(
                                 modifier = Modifier.weight(1f)
                             )
                             if (isRuntimePack) {
-                                WinPlayPlasmaButton(
-                                    text = "Remove",
-                                    onClick = onUninstall,
-                                    icon = Icons.Rounded.Delete,
-                                    style = PlasmaButtonStyle.DANGER,
-                                    compact = true
-                                )
+                                WinPlayPlasmaButton("Remove", onUninstall, icon = Icons.Rounded.Delete, style = PlasmaButtonStyle.DANGER, compact = true)
                             }
                         }
                         PluginInstallStatus.UPDATE_AVAILABLE -> {
-                            WinPlayPlasmaButton(
-                                text = "Download Update In-App",
-                                onClick = onDownload,
-                                icon = Icons.Rounded.Update,
-                                style = PlasmaButtonStyle.GOLD,
-                                enabled = !anotherBusy,
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            WinPlayPlasmaButton("Download Update", onDownload, Modifier.fillMaxWidth(), Icons.Rounded.Update, PlasmaButtonStyle.GOLD, !anotherBusy, compact = true)
                         }
                         PluginInstallStatus.NOT_INSTALLED -> {
                             WinPlayPlasmaButton(
-                                text = if (isRuntimePack) "Download & Install In-App" else "Download APK In-App",
+                                text = if (isRuntimePack) "Install In-App" else "Download APK",
                                 onClick = onDownload,
                                 icon = Icons.Rounded.Download,
-                                style = if (isRuntimePack) PlasmaButtonStyle.EMERALD else PlasmaButtonStyle.PRIMARY,
+                                style = PlasmaButtonStyle.PRIMARY,
                                 enabled = !anotherBusy,
+                                compact = true,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
