@@ -76,7 +76,7 @@ import java.io.File
  * - Always-accessible Unified Pill Search Capsule with inline Grid/List & Add controls.
  * - Custom Collection Shelves (`All`, `Favorites`, `Playing`, `Visual Novels`, `RPGs`, `Completed`).
  * - Full-width Featured Spotlight Hero Banner with auto-extracted cover art & readiness indicator.
- * - 4-Column Quick Console Action Dock (`Folder`, `ZIP`, `Auto-Scan`, `AI Heal`).
+ * - Ultra-compact top quick-action pill strip (`Folder`, `ZIP`, `Scan`, `AI Heal`) placed upward right below Search.
  * - Zero-overlap Poster & List Cards with dedicated badge zones and quick action footers.
  */
 @Composable
@@ -240,6 +240,41 @@ fun LibraryScreen(
                     placeholder = "Search games, engines, or collections..."
                 )
 
+                // Ultra-Compact Top Action Strip (Folder, ZIP, Scan, AI Heal — slim 31dp row upward!)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    CompactLibraryActionPill(
+                        icon = WinPlayIcons.FolderPlus,
+                        label = "Folder",
+                        accent = Color.White,
+                        onClick = onPickSingleGameFolder,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactLibraryActionPill(
+                        icon = WinPlayIcons.ZipCube,
+                        label = "ZIP",
+                        accent = WinPlayColors.AccentBlue,
+                        onClick = onPickZipArchive,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactLibraryActionPill(
+                        icon = WinPlayIcons.RadarScan,
+                        label = "Scan",
+                        accent = WinPlayColors.StatusGreen,
+                        onClick = onPickLibraryParentFolder,
+                        modifier = Modifier.weight(1f)
+                    )
+                    CompactLibraryActionPill(
+                        icon = WinPlayIcons.AiShield,
+                        label = "AI Heal",
+                        accent = WinPlayColors.StatusGold,
+                        onClick = onRunSelfHealAndAudit,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
                 if (!hasAllFilesAccess) {
                     WinPlayGlassCard(accentColor = WinPlayColors.StatusGold, cornerRadius = 14.dp, modifier = Modifier.fillMaxWidth()) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp)) {
@@ -272,50 +307,7 @@ fun LibraryScreen(
             }
         }
 
-        // 3. 4-Column Quick Console Action Dock (Custom WinPlayIcons)
-        if (searchQuery.isBlank()) {
-            item(span = { GridItemSpan(maxLineSpan) }) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    QuickConsoleTile(
-                        icon = WinPlayIcons.FolderPlus,
-                        label = "Folder",
-                        caption = "Add game",
-                        accent = Color.White,
-                        onClick = onPickSingleGameFolder,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickConsoleTile(
-                        icon = WinPlayIcons.ZipCube,
-                        label = "Import ZIP",
-                        caption = "Extract",
-                        accent = WinPlayColors.AccentBlue,
-                        onClick = onPickZipArchive,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickConsoleTile(
-                        icon = WinPlayIcons.RadarScan,
-                        label = "Auto-Scan",
-                        caption = "Batch dir",
-                        accent = WinPlayColors.StatusGreen,
-                        onClick = onPickLibraryParentFolder,
-                        modifier = Modifier.weight(1f)
-                    )
-                    QuickConsoleTile(
-                        icon = WinPlayIcons.AiShield,
-                        label = "AI Heal",
-                        caption = "Auto-fix",
-                        accent = WinPlayColors.StatusGold,
-                        onClick = onRunSelfHealAndAudit,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
-        // 4. Collection Shelves + Engine Filters + Sort Strip
+        // 3. Collection Shelves + Engine Filters + Sort Strip
         if (games.isNotEmpty()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -646,38 +638,34 @@ private fun HeroCompactActionButton(icon: ImageVector, label: String, tint: Colo
 }
 
 @Composable
-private fun QuickConsoleTile(
+private fun CompactLibraryActionPill(
     icon: ImageVector,
     label: String,
-    caption: String,
     accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        horizontalAlignment = Alignment.Start,
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
         modifier = modifier
-            .clip(RoundedCornerShape(15.dp))
+            .height(31.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(WinPlayColors.SurfaceLow)
-            .border(1.dp, WinPlayColors.HairlineBorder, RoundedCornerShape(15.dp))
+            .border(1.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 11.dp)
+            .padding(horizontal = 6.dp)
     ) {
-        Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier
-                .size(30.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(accent.copy(alpha = 0.13f))
-                .border(1.dp, accent.copy(alpha = 0.34f), RoundedCornerShape(9.dp))
-        ) {
-            Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(16.dp))
-        }
-        Column {
-            Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(caption, color = WinPlayColors.TextMuted, fontSize = 9.5.sp, maxLines = 1)
-        }
+        Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(13.dp))
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

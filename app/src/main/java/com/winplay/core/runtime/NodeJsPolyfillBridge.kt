@@ -364,6 +364,32 @@ class NodeJsPolyfillBridge(
                     }, true);
                   }
 
+                  // 1e. Self-Healing Local Loopback Fetch Auto-Retrier (prevents transient Failed to fetch on game.zip!)
+                  if (typeof window.fetch === 'function' && !window.fetch.__wpRetryWrapped) {
+                    const origFetch = window.fetch.bind(window);
+                    window.fetch = async function(input, init) {
+                      const urlStr = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                      const isLocal = urlStr.startsWith('/') || urlStr.startsWith('game.zip') || urlStr.startsWith('http://127.0.0.1') || !urlStr.includes('://');
+                      const maxAttempts = isLocal ? 3 : 1;
+                      let lastErr = null;
+                      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+                        try {
+                          return await origFetch(input, init);
+                        } catch (err) {
+                          lastErr = err;
+                          if (attempt < maxAttempts) {
+                            if (nativeFs && nativeFs.reportSelfHeal) {
+                              nativeFs.reportSelfHeal('Fetch Auto-Retry', 'Transient local fetch error on ' + urlStr + ' (attempt ' + attempt + ')', 'Retrying local stream cleanly...');
+                            }
+                            await new Promise(r => setTimeout(r, 300 * attempt));
+                          }
+                        }
+                      }
+                      throw lastErr;
+                    };
+                    window.fetch.__wpRetryWrapped = true;
+                  }
+
                   // 2. Real-time FPS Counter & Optional 60/30 FPS Frame Pacer (Fixes 120Hz double-speed!)
                   window.__winplayFpsCap = $effectiveFpsCap;
                   const origRaf = window.requestAnimationFrame.bind(window);

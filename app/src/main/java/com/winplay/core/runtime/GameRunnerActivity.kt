@@ -113,6 +113,8 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import coil.compose.AsyncImage
 import com.winplay.core.WinPlayApp
+import com.winplay.core.audit.AiDiagnosis
+import com.winplay.core.audit.AiRepairAction
 import com.winplay.core.audit.AssetTrafficEntry
 import com.winplay.core.audit.SelfHealEvent
 import com.winplay.core.audit.WinPlaySelfHealer
@@ -192,6 +194,8 @@ class GameRunnerActivity : ComponentActivity() {
     private val activeModCountState = mutableIntStateOf(0)
     private val webViewReloadNonce = mutableIntStateOf(0)
     private val drawerOpenExternalSignal = mutableIntStateOf(0)
+    private val liveAiDiagnosisState = mutableStateOf<AiDiagnosis?>(null)
+    private var autoHealAttemptedThisLaunch = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -257,6 +261,7 @@ class GameRunnerActivity : ComponentActivity() {
                         launchUrl = launchUrlState.value,
                         loadError = loadErrorState.value,
                         rendererCrashedMessage = rendererCrashedState.value,
+                        liveAiDiagnosis = liveAiDiagnosisState.value,
                         stallDiagnosis = stallWarningState.value,
                         engineReady = engineReadyState.value,
                         bootProgress = bootProgressState.floatValue,
@@ -295,21 +300,16 @@ class GameRunnerActivity : ComponentActivity() {
                         },
                         onRendererProcessGone = { didCrash ->
                             runOnUiThread {
-                                webView?.destroy()
-                                webView = null
-                                rendererCrashedState.value = if (didCrash) {
-                                    "WebView graphics renderer crashed. WinPlay AI can immediately reboot in Low-RAM Safe Mode."
+                                val raw = if (didCrash) {
+                                    "WebView graphics renderer crashed (RenderProcessGone)."
                                 } else {
-                                    "Android freed WebView memory (OOM protection). WinPlay AI can immediately reboot in Progressive Low-RAM Safe Mode."
+                                    "Android killed WebView renderer (OOM memory pressure)."
                                 }
-                                WinPlaySelfHealer.recordHeal(
-                                    category = "OOM Interceptor",
-                                    issue = if (didCrash) "WebView renderer crash caught" else "WebView OOM kill intercepted",
-                                    fix = "Kept session alive & prepared Low-RAM Safe Mode recovery"
-                                )
+                                handleRuntimeFailureWithAi(app, raw, isRendererGone = true)
                             }
                         },
                         onAutoRecoverSafeMode = { triggerSafeModeRecovery(app) },
+                        onApplyAiDiagnosis = { diag -> executeAiRepairAction(app, diag) },
                         onVirtualKey = { domKey, code, down -> injectVirtualKey(domKey, code, down) },
                         onTouchLayoutChanged = { updated -> touchLayoutState.value = updated },
                         onSaveTouchLayout = {
@@ -412,7 +412,13 @@ class GameRunnerActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun bootGameSession(app: WinPlayApp, gameId: String, overridePerf: WinPlayPerformanceProfile? = null) {
+    private suspend fun bootGameSession(
+        app: WinPlayApp,
+        gameId: String,
+        overridePerf: WinPlayPerformanceProfile? = null,
+        forceRebuildPack: Boolean = false,
+        useFreshPort: Boolean = false
+    ) {
         val game = app.repository.getGameById(gameId)
         if (game == null) {
             Toast.makeText(this@GameRunnerActivity, "Game not found", Toast.LENGTH_SHORT).show()
@@ -429,6 +435,7 @@ class GameRunnerActivity : ComponentActivity() {
                 showFpsHud = p.showFpsHud && appSettings.defaultShowFpsHud,
                 showExtendedTelemetry = p.showExtendedTelemetry || appSettings.showExtendedTelemetry,
                 batterySaverMode = p.batterySaverMode || appSettings.batterySaverGlobal,
+                targetFpsCap = if (p.targetFpsCap == 0) appSettings.defaultFpsCap else p.targetFpsCap,
                 selfHealEnabled = p.selfHealEnabled && appSettings.autoSelfHeal
             )
         }
@@ -516,7 +523,7 @@ class GameRunnerActivity : ComponentActivity() {
             onBootError = { msg ->
                 runOnUiThread {
                     if (!engineReadyState.value && loadErrorState.value == null) {
-                        loadErrorState.value = msg
+                        handleRuntimeFailureWithAi(app, msg, isRendererGone = false)
                     }
                 }
             },
@@ -549,6 +556,7 @@ class GameRunnerActivity : ComponentActivity() {
                     modDirs = modDirs,
                     cacheRoot = cacheDir,
                     progressiveStreaming = perf.renpyProgressiveStreaming,
+                    forceRebuild = forceRebuildPack,
                     context = this@GameRunnerActivity,
                     treeUriString = game.treeUri,
                     onProgress = { p, label ->
@@ -560,7 +568,9 @@ class GameRunnerActivity : ComponentActivity() {
                 )
             }
             if (packRes.isFailure) {
-                loadErrorState.value = packRes.exceptionOrNull()?.message ?: "Could not package Ren'Py game folder."
+                val errMsg = packRes.exceptionOrNull()?.message ?: "Could not package Ren'Py game folder."
+                liveAiDiagnosisState.value = WinPlaySelfHealer.analyzeErrorLog(errMsg, game.id, game.title)
+                loadErrorState.value = errMsg
                 return
             }
             renpyPack = packRes.getOrThrow()
@@ -588,7 +598,7 @@ class GameRunnerActivity : ComponentActivity() {
             "Booting embedded game engine..."
         }
 
-        localServer?.stop()
+        teardownActiveSession()
         val isRpgMakerWeb = engineType == EngineType.RPG_MAKER_MV || engineType == EngineType.RPG_MAKER_MZ
         val server = LocalGameServer(
             vfs = vfs,
@@ -601,7 +611,7 @@ class GameRunnerActivity : ComponentActivity() {
             renpyGameZip = renpyPack?.zipFile,
             renpyGameDir = renpyPack?.gameDir,
             rpaReader = renpyPack?.rpaReader,
-            preferredPort = LocalGameServer.deterministicPortForGame(game.id),
+            preferredPort = if (useFreshPort) 0 else LocalGameServer.deterministicPortForGame(game.id),
             onAssetTraffic = { entry ->
                 runOnUiThread {
                     if (networkLogs.size > 200) networkLogs.removeAt(0)
@@ -612,12 +622,90 @@ class GameRunnerActivity : ComponentActivity() {
         val url = withContext(Dispatchers.IO) {
             runCatching { server.start() }
         }.getOrElse { err ->
-            loadErrorState.value = "Server startup failed: ${err.message}"
+            val errMsg = "Server startup failed: ${err.message}"
+            liveAiDiagnosisState.value = WinPlaySelfHealer.analyzeErrorLog(errMsg, game.id, game.title)
+            loadErrorState.value = errMsg
             null
         }
         localServer = server
+        webViewReloadNonce.intValue += 1
         launchUrlState.value = url
         startBootWatchdog()
+    }
+
+    private suspend fun teardownActiveSession() {
+        withContext(Dispatchers.Main) {
+            launchUrlState.value = null
+            webView?.apply {
+                stopLoading()
+                removeJavascriptInterface(NodeJsPolyfillBridge.JS_BRIDGE_NAME)
+                destroy()
+            }
+            webView = null
+        }
+        withContext(Dispatchers.IO) {
+            localServer?.stop()
+            localServer = null
+        }
+        delay(150L)
+    }
+
+    private fun handleRuntimeFailureWithAi(app: WinPlayApp, rawError: String, isRendererGone: Boolean) {
+        val game = activeGameState.value
+        val combined = buildString {
+            appendLine(rawError)
+            consoleLogs.takeLast(6).forEach { appendLine("[${it.level}] ${it.message}") }
+        }
+        val diag = WinPlaySelfHealer.analyzeErrorLog(combined, game?.id, game?.title)
+        liveAiDiagnosisState.value = diag
+
+        if (diag.autoApplicable && !autoHealAttemptedThisLaunch && perfProfileState.value.selfHealEnabled) {
+            autoHealAttemptedThisLaunch = true
+            WinPlaySelfHealer.recordHeal(
+                category = "AI Auto-Doctor",
+                issue = "${diag.title} (${diag.confidencePercent}% match)",
+                fix = diag.recommendedFix
+            )
+            executeAiRepairAction(app, diag)
+            return
+        }
+
+        if (isRendererGone) {
+            webView?.destroy()
+            webView = null
+            rendererCrashedState.value = rawError
+        } else {
+            loadErrorState.value = rawError
+        }
+    }
+
+    private fun executeAiRepairAction(app: WinPlayApp, diagnosis: AiDiagnosis) {
+        val game = activeGameState.value ?: return
+        val updatedPerf = WinPlaySelfHealer.applyRepairToProfile(perfProfileState.value, diagnosis.action)
+        val forceRebuild = diagnosis.action == AiRepairAction.REBUILD_RENPY_PACK_WITH_MAINPY ||
+            diagnosis.action == AiRepairAction.PRUNE_STALE_CACHES
+        val freshPort = diagnosis.action == AiRepairAction.RETRY_FRESH_LOOPBACK_PORT || forceRebuild
+
+        rendererCrashedState.value = null
+        loadErrorState.value = null
+        stallWarningState.value = null
+        engineReadyState.value = false
+        bootProgressState.floatValue = 0.08f
+        bootStatusState.value = "WinPlay AI (${diagnosis.confidencePercent}%): ${diagnosis.actionLabel}..."
+
+        lifecycleScope.launch {
+            if (diagnosis.action == AiRepairAction.PRUNE_STALE_CACHES) {
+                withContext(Dispatchers.IO) { RenPyWebPackBuilder.clearPackCache(cacheDir) }
+            }
+            app.repository.updatePerfProfile(game.id, updatedPerf)
+            bootGameSession(
+                app = app,
+                gameId = game.id,
+                overridePerf = updatedPerf,
+                forceRebuildPack = forceRebuild,
+                useFreshPort = freshPort
+            )
+        }
     }
 
     private fun startBootWatchdog() {
@@ -657,8 +745,13 @@ class GameRunnerActivity : ComponentActivity() {
         bootStatusState.value = "WinPlay AI: Rebooting in Low-RAM Safe Mode..."
         lifecycleScope.launch {
             app.repository.updatePerfProfile(game.id, healedPerf)
-            bootGameSession(app, game.id, overridePerf = healedPerf)
-            webViewReloadNonce.intValue += 1
+            bootGameSession(
+                app = app,
+                gameId = game.id,
+                overridePerf = healedPerf,
+                forceRebuildPack = true,
+                useFreshPort = true
+            )
         }
     }
 
@@ -1034,6 +1127,7 @@ private fun GameRunnerHostScreen(
     launchUrl: String?,
     loadError: String?,
     rendererCrashedMessage: String?,
+    liveAiDiagnosis: AiDiagnosis?,
     stallDiagnosis: String?,
     engineReady: Boolean,
     bootProgress: Float,
@@ -1062,6 +1156,7 @@ private fun GameRunnerHostScreen(
     onNonRenPyPageFinished: () -> Unit,
     onRendererProcessGone: (Boolean) -> Unit,
     onAutoRecoverSafeMode: () -> Unit,
+    onApplyAiDiagnosis: (AiDiagnosis) -> Unit,
     onVirtualKey: (String, Int, Boolean) -> Unit,
     onTouchLayoutChanged: (WinPlayTouchLayout) -> Unit,
     onSaveTouchLayout: () -> Unit,
@@ -1077,6 +1172,7 @@ private fun GameRunnerHostScreen(
     onCaptureScreenshot: () -> Unit,
     onToggleSoftKeyboard: () -> Unit,
     onCopyLogs: () -> Unit,
+    onApplyAiDiagnosis: (AiDiagnosis) -> Unit,
     onReload: () -> Unit,
     onExit: () -> Unit
 ) {
@@ -1131,42 +1227,77 @@ private fun GameRunnerHostScreen(
             .background(WinPlayColors.AmoledBlack)
             .then(stealthGestureMod)
     ) {
-        // Error / Renderer Crash Recovery Screen (NEVER overlaps touch buttons!)
+        // Error / Renderer Crash Recovery Screen with Live AI Diagnosis (NEVER overlaps touch buttons!)
         val activeCrash = rendererCrashedMessage ?: loadError
         if (activeCrash != null) {
+            val diag = liveAiDiagnosis ?: remember(activeCrash) { WinPlaySelfHealer.analyzeErrorLog(activeCrash, game.id, game.title) }
             Box(
                 contentAlignment = Alignment.Center,
-                modifier = Modifier.fillMaxSize().displayCutoutPadding().padding(24.dp)
+                modifier = Modifier.fillMaxSize().displayCutoutPadding().padding(20.dp)
             ) {
                 WinPlayGlassCard(
                     accentColor = if (rendererCrashedMessage != null) WinPlayColors.StatusGold else WinPlayColors.StatusRed,
                     cornerRadius = 18.dp,
-                    modifier = Modifier.fillMaxWidth(0.86f)
+                    modifier = Modifier.fillMaxWidth(0.88f)
                 ) {
                     Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxWidth().padding(20.dp)
+                        horizontalAlignment = Alignment.Start,
+                        verticalArrangement = Arrangement.spacedBy(9.dp),
+                        modifier = Modifier.fillMaxWidth().padding(18.dp)
                     ) {
-                        Icon(
-                            imageVector = WinPlayIcons.AiShield,
-                            contentDescription = null,
-                            tint = if (rendererCrashedMessage != null) WinPlayColors.StatusGold else WinPlayColors.StatusRed,
-                            modifier = Modifier.size(30.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = WinPlayIcons.AiShield,
+                                    contentDescription = null,
+                                    tint = WinPlayColors.StatusGold,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text(
+                                    text = diag.title,
+                                    color = Color.White,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "${diag.confidencePercent}% AI MATCH",
+                                color = WinPlayColors.StatusGold,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(diag.rootCause, color = WinPlayColors.TextPrimary, fontSize = 11.5.sp, lineHeight = 15.sp)
+                        Text("Recommended Fix: ${diag.recommendedFix}", color = WinPlayColors.StatusGreen, fontSize = 11.sp, lineHeight = 14.5.sp)
                         Text(
-                            text = if (rendererCrashedMessage != null) "WinPlay AI Crash Recovery" else "Runtime Setup Required",
-                            color = Color.White,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            text = activeCrash.take(220),
+                            color = WinPlayColors.TextMuted,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Text(activeCrash, color = WinPlayColors.TextSecondary, fontSize = 12.sp)
-                        Spacer(Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Spacer(Modifier.height(2.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            if (diag.action != AiRepairAction.NONE && diag.action != AiRepairAction.INSTALL_RENPY_PACK && diag.action != AiRepairAction.REQUEST_STORAGE_ACCESS) {
+                                WinPlayPlasmaButton(
+                                    text = diag.actionLabel,
+                                    onClick = { onApplyAiDiagnosis(diag) },
+                                    icon = WinPlayIcons.AiShield,
+                                    style = PlasmaButtonStyle.EMERALD,
+                                    compact = true
+                                )
+                            }
                             WinPlayPlasmaButton(
-                                text = "AI Safe Mode Recover",
+                                text = "Safe Mode",
                                 onClick = onAutoRecoverSafeMode,
-                                icon = WinPlayIcons.AiShield,
                                 style = PlasmaButtonStyle.GOLD,
                                 compact = true
                             )
@@ -1424,6 +1555,10 @@ private fun GameRunnerHostScreen(
                 onRefreshRpgState = onRefreshRpgState,
                 onPatchRpgState = onPatchRpgState,
                 onCopyLogs = onCopyLogs,
+                onApplyAiDiagnosis = { diag ->
+                    drawerOpen = false
+                    onApplyAiDiagnosis(diag)
+                },
                 onReload = {
                     drawerOpen = false
                     onReload()
@@ -1475,6 +1610,7 @@ private fun AmoledInGameDrawer(
     onRefreshRpgState: () -> Unit,
     onPatchRpgState: (String, String, String) -> Unit,
     onCopyLogs: () -> Unit,
+    onApplyAiDiagnosis: (AiDiagnosis) -> Unit,
     onReload: () -> Unit,
     onExit: () -> Unit
 ) {
@@ -1613,8 +1749,37 @@ private fun AmoledInGameDrawer(
             }
 
             4 -> {
-                // WinPlay Self-Healing AI Feed + Console Tracebacks
+                // WinPlay Advanced AI Doctor + Self-Healing Feed + Console Tracebacks
+                val latestErrText = remember(consoleLogs.size) {
+                    consoleLogs.filter { it.level == "CRASH" || it.level == "ERROR" }
+                        .takeLast(5)
+                        .joinToString("\n") { it.message }
+                }
+                val liveDiag = remember(latestErrText) {
+                    if (latestErrText.isNotBlank()) WinPlaySelfHealer.analyzeErrorLog(latestErrText) else null
+                }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (liveDiag != null) {
+                        WinPlayGlassCard(accentColor = WinPlayColors.StatusGold, cornerRadius = 11.dp, modifier = Modifier.fillMaxWidth()) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                    Text("AI Doctor: ${liveDiag.title}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    Text("${liveDiag.confidencePercent}%", color = WinPlayColors.StatusGold, fontSize = 9.5.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                }
+                                Text(liveDiag.recommendedFix, color = WinPlayColors.StatusGreen, fontSize = 10.sp)
+                                if (liveDiag.action != AiRepairAction.NONE) {
+                                    WinPlayPlasmaButton(
+                                        text = "Apply AI Fix: ${liveDiag.actionLabel}",
+                                        onClick = { onApplyAiDiagnosis(liveDiag) },
+                                        icon = WinPlayIcons.AiShield,
+                                        style = PlasmaButtonStyle.EMERALD,
+                                        compact = true,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                    }
                     if (selfHealEvents.isNotEmpty()) {
                         WinPlayGroupedCard(title = "WinPlay AI Auto-Fixes (${selfHealEvents.size})") {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

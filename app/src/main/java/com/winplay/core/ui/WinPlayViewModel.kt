@@ -9,6 +9,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.winplay.core.WinPlayApp
+import com.winplay.core.audit.AiDiagnosis
+import com.winplay.core.audit.AiHealthSnapshot
+import com.winplay.core.audit.AiRepairAction
 import com.winplay.core.audit.AuditReport
 import com.winplay.core.audit.SelfHealEvent
 import com.winplay.core.audit.WinPlayBugAuditor
@@ -101,6 +104,12 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
     private val _auditRunning = MutableStateFlow(false)
     val auditRunning: StateFlow<Boolean> = _auditRunning.asStateFlow()
 
+    private val _aiHealthSnapshot = MutableStateFlow<AiHealthSnapshot?>(null)
+    val aiHealthSnapshot: StateFlow<AiHealthSnapshot?> = _aiHealthSnapshot.asStateFlow()
+
+    private val _aiHealRunning = MutableStateFlow(false)
+    val aiHealRunning: StateFlow<Boolean> = _aiHealRunning.asStateFlow()
+
     private val _cacheSizeBytes = MutableStateFlow(0L)
     val cacheSizeBytes: StateFlow<Long> = _cacheSizeBytes.asStateFlow()
 
@@ -183,11 +192,43 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
     fun detectModConflicts(mods: List<ModEntryEntity>): List<ModConflictInfo> =
         ModOverlayVfs.detectModConflicts(mods.filter { it.enabled }.map { it.name to File(it.modDirPath) })
 
-    fun runAutonomousSelfHeal() = viewModelScope.launch {
-        _auditRunning.value = true
+    fun openAiHealCenter(hasAllFilesAccess: Boolean) = viewModelScope.launch {
+        _aiHealRunning.value = true
+        val snapshot = withContext(Dispatchers.IO) {
+            val crashes = repo.getAllRecentCrashes()
+            val cacheBytes = RenPyWebPackBuilder.getPackCacheSizeBytes(app.cacheDir)
+            _cacheSizeBytes.value = cacheBytes
+            val hasRenPy = app.runtimePacks.getRuntimeDir(EngineType.RENPY_8.pluginEngineId) != null ||
+                app.runtimePacks.getRuntimeDir(EngineType.RENPY_7.pluginEngineId) != null
+            WinPlaySelfHealer.buildHealthSnapshot(
+                hasAllFilesAccess = hasAllFilesAccess,
+                hasRenPyRuntimePack = hasRenPy,
+                games = games.value,
+                mods = allMods.value,
+                snapshots = allSnapshots.value,
+                crashes = crashes,
+                cacheBytes = cacheBytes
+            )
+        }
+        _aiHealthSnapshot.value = snapshot
+        _aiHealRunning.value = false
+    }
+
+    fun dismissAiHealCenter() {
+        _aiHealthSnapshot.value = null
+    }
+
+    fun runDeepAiAutoHeal(hasAllFilesAccess: Boolean) = viewModelScope.launch {
+        _aiHealRunning.value = true
         val fixedCovers = repo.rescanMissingCoverArt(games.value)
         var disabledMods = 0
+        var badSaves = 0
+        var tunedProfiles = 0
+        var clearedPacks = 0
+        var healedCrashes = 0
+
         withContext(Dispatchers.IO) {
+            // 1. Disable missing mod folders
             allMods.value.forEach { m ->
                 if (m.enabled && !File(m.modDirPath).isDirectory) {
                     repo.setModEnabled(m.id, false)
@@ -197,7 +238,8 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
             if (disabledMods > 0) {
                 WinPlaySelfHealer.recordHeal("Mods", "$disabledMods missing mod folder(s)", "Auto-disabled broken mod layers")
             }
-            var badSaves = 0
+
+            // 2. Prune corrupt save ZIPs
             allSnapshots.value.forEach { s ->
                 if (!com.winplay.core.plugin.RuntimePackManager.isValidZipOrApkFile(File(s.zipPath))) {
                     repo.deleteSnapshot(s)
@@ -207,15 +249,129 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
             if (badSaves > 0) {
                 WinPlaySelfHealer.recordHeal("Save Vault", "$badSaves corrupt snapshot(s)", "Auto-pruned invalid backup entries")
             }
+
+            // 3. Auto-tune performance profiles across all games (Progressive Ren'Py + 60 FPS RPGM)
+            games.value.forEach { g ->
+                val cur = g.perfProfile()
+                var next = cur
+                val eng = EngineType.byId(g.engineTypeId)
+                if ((eng == EngineType.RENPY_8 || eng == EngineType.RENPY_7) && !cur.renpyProgressiveStreaming) {
+                    next = next.copy(renpyProgressiveStreaming = true, selfHealEnabled = true)
+                }
+                if ((eng == EngineType.RPG_MAKER_MV || eng == EngineType.RPG_MAKER_MZ) && cur.targetFpsCap == 0) {
+                    next = next.copy(targetFpsCap = 60, selfHealEnabled = true)
+                }
+                if (next != cur) {
+                    repo.updatePerfProfile(g.id, next)
+                    tunedProfiles++
+                }
+            }
+            if (tunedProfiles > 0) {
+                WinPlaySelfHealer.recordHeal("AI Tuner", "$tunedProfiles game profile(s) suboptimal", "Auto-tuned Progressive Streaming & 60 FPS pacing")
+            }
+
+            // 4. Heal crash-diagnosed games & purge outdated/bloated packs
+            val crashes = repo.getAllRecentCrashes()
+            val needsPackPurge = RenPyWebPackBuilder.getPackCacheSizeBytes(app.cacheDir) > 150L * 1024L * 1024L ||
+                crashes.any {
+                    val d = WinPlaySelfHealer.analyzeErrorLog("${it.summary}\n${it.traceback}", it.gameId)
+                    d.action == AiRepairAction.REBUILD_RENPY_PACK_WITH_MAINPY
+                }
+            if (needsPackPurge) {
+                clearedPacks = RenPyWebPackBuilder.clearPackCache(app.cacheDir)
+                if (clearedPacks > 0) {
+                    WinPlaySelfHealer.recordHeal("Pack Cache", "Stale or oversized Ren'Py pack cache", "Purged $clearedPacks cached pack(s) for clean v3.1 main.py rebuild")
+                }
+            }
+
+            crashes.map { it.gameId }.distinct().forEach { gid ->
+                val game = games.value.firstOrNull { it.id == gid }
+                val latestCrash = crashes.firstOrNull { it.gameId == gid }
+                if (game != null && latestCrash != null) {
+                    val diag = WinPlaySelfHealer.analyzeErrorLog("${latestCrash.summary}\n${latestCrash.traceback}", gid, game.title)
+                    if (diag.autoApplicable) {
+                        val updated = WinPlaySelfHealer.applyRepairToProfile(game.perfProfile(), diag.action)
+                        repo.updatePerfProfile(gid, updated)
+                        repo.updateSelfHealSummary(gid, "AI Doctor fixed: ${diag.title}")
+                        repo.clearCrashLogs(gid)
+                        healedCrashes++
+                        WinPlaySelfHealer.recordHeal("AI Doctor", "${game.title}: ${diag.title}", diag.recommendedFix)
+                    }
+                }
+            }
+
             _cacheSizeBytes.value = RenPyWebPackBuilder.getPackCacheSizeBytes(app.cacheDir)
         }
+
         val summary = buildList {
-            if (fixedCovers > 0) add("$fixedCovers cover(s) extracted")
-            if (disabledMods > 0) add("$disabledMods broken mod(s) disabled")
-        }.joinToString(", ").ifBlank { "All libraries verified healthy" }
+            if (healedCrashes > 0) add("$healedCrashes crash(es) healed")
+            if (clearedPacks > 0) add("$clearedPacks stale pack(s) rebuilt")
+            if (tunedProfiles > 0) add("$tunedProfiles profile(s) tuned")
+            if (fixedCovers > 0) add("$fixedCovers cover(s) scraped")
+            if (disabledMods > 0) add("$disabledMods mod(s) fixed")
+            if (badSaves > 0) add("$badSaves save(s) cleaned")
+        }.joinToString(" • ").ifBlank { "All systems verified 100% healthy" }
         _statusMessage.value = "WinPlay AI Heal: $summary"
-        _auditRunning.value = false
-        runBugAudit()
+        openAiHealCenter(hasAllFilesAccess)
+    }
+
+    fun applyAiDiagnosisFix(diagnosis: AiDiagnosis, hasAllFilesAccess: Boolean) {
+        if (diagnosis.action == AiRepairAction.DEEP_LIBRARY_HEAL) {
+            runDeepAiAutoHeal(hasAllFilesAccess)
+            return
+        }
+        viewModelScope.launch {
+            _aiHealRunning.value = true
+            withContext(Dispatchers.IO) {
+                when (diagnosis.action) {
+                    AiRepairAction.REBUILD_RENPY_PACK_WITH_MAINPY, AiRepairAction.PRUNE_STALE_CACHES -> {
+                        val count = RenPyWebPackBuilder.clearPackCache(app.cacheDir)
+                        _cacheSizeBytes.value = RenPyWebPackBuilder.getPackCacheSizeBytes(app.cacheDir)
+                        diagnosis.sourceGameId?.let { gid ->
+                            games.value.firstOrNull { it.id == gid }?.let { g ->
+                                repo.updatePerfProfile(gid, WinPlaySelfHealer.applyRepairToProfile(g.perfProfile(), diagnosis.action))
+                            }
+                            repo.clearCrashLogs(gid)
+                        }
+                        WinPlaySelfHealer.recordHeal("AI Doctor", diagnosis.title, "Purged $count cached pack(s); next launch builds v3.1 pack with main.py")
+                        _statusMessage.value = "AI Fix applied: Cleared stale pack cache — ready to launch cleanly!"
+                    }
+                    AiRepairAction.ENABLE_60FPS_PACER -> {
+                        var count = 0
+                        games.value.filter {
+                            it.engineTypeId == EngineType.RPG_MAKER_MV.id || it.engineTypeId == EngineType.RPG_MAKER_MZ.id
+                        }.forEach { g ->
+                            repo.updatePerfProfile(g.id, g.perfProfile().copy(targetFpsCap = 60, selfHealEnabled = true))
+                            count++
+                        }
+                        WinPlaySelfHealer.recordHeal("Frame Pacing", diagnosis.title, "Engaged 60 FPS cap on $count RPG Maker title(s)")
+                        _statusMessage.value = "AI Fix applied: 60 FPS pacing enabled on $count RPG Maker game(s)"
+                    }
+                    AiRepairAction.RETRY_FRESH_LOOPBACK_PORT,
+                    AiRepairAction.SWITCH_LOW_RAM_SAFE_MODE,
+                    AiRepairAction.SWITCH_RENDERER_CANVAS2D,
+                    AiRepairAction.ENABLE_CASE_INSENSITIVE_VFS,
+                    AiRepairAction.ENABLE_VIDEO_FALLBACK -> {
+                        val gid = diagnosis.sourceGameId
+                        val target = games.value.firstOrNull { it.id == gid }
+                        if (target != null) {
+                            val updated = WinPlaySelfHealer.applyRepairToProfile(target.perfProfile(), diagnosis.action)
+                            repo.updatePerfProfile(target.id, updated)
+                            repo.updateSelfHealSummary(target.id, "AI Doctor: ${diagnosis.actionLabel}")
+                            repo.clearCrashLogs(target.id)
+                            WinPlaySelfHealer.recordHeal("AI Doctor", "${target.title}: ${diagnosis.title}", diagnosis.recommendedFix)
+                            _statusMessage.value = "AI Fix applied to ${target.title}: ${diagnosis.actionLabel}"
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+            openAiHealCenter(hasAllFilesAccess)
+        }
+    }
+
+    fun runAutonomousSelfHeal() = viewModelScope.launch {
+        runDeepAiAutoHeal(hasAllFilesAccess = true)
     }
 
     fun clearPackCache() = viewModelScope.launch(Dispatchers.IO) {

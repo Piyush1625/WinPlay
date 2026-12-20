@@ -1,10 +1,13 @@
 package com.winplay.core
 
+import com.winplay.core.audit.AiRepairAction
 import com.winplay.core.audit.AuditFinding
 import com.winplay.core.audit.AuditReport
 import com.winplay.core.audit.AuditSeverity
 import com.winplay.core.audit.WinPlayBugAuditor
 import com.winplay.core.audit.WinPlaySelfHealer
+import com.winplay.core.data.db.CrashLogEntity
+import com.winplay.core.data.db.GameEntity
 import com.winplay.core.plugin.InstalledPluginInfo
 import com.winplay.core.plugin.PluginHubRepository
 import com.winplay.core.plugin.PluginVersionMatcher
@@ -573,5 +576,126 @@ class RuntimeAndFeaturesTest {
         assertTrue(fullShim.contains("__winplaySetAudioPaused"))
         assertTrue(fullShim.contains("stripRenPyClutter"))
         assertTrue(fullShim.contains("__wpSafeWrite"))
+        assertTrue(fullShim.contains("__wpRetryWrapped"))
+    }
+
+    @Test
+    fun renPyPackBuilderBundlesMainPyAndRenPyRuntimeWhileSkippingPycacheAndNativeBinaries() {
+        val pcRoot = tempFolder.newFolder("StraitenedTimes-0.72.1-pc")
+        File(pcRoot, "StraitenedTimes.py").writeText("import renpy.bootstrap\nrenpy.bootstrap.bootstrap('.')\n")
+        File(pcRoot, "renpy/bootstrap.py").apply { parentFile?.mkdirs(); writeText("def bootstrap(b): pass") }
+        File(pcRoot, "renpy/common/00start.rpy").apply { parentFile?.mkdirs(); writeText("init: pass") }
+        File(pcRoot, "renpy/__pycache__/bootstrap.cpython-39.pyc").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+        File(pcRoot, "renpy/gl2/gl2draw.pyd").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(4, 5, 6)) }
+        File(pcRoot, "renpy/legacy.pyc").apply { parentFile?.mkdirs(); writeBytes(byteArrayOf(7, 8, 9)) }
+        File(pcRoot, "game/script.rpy").apply { parentFile?.mkdirs(); writeText("label start:\n  'Hello World'") }
+
+        val cacheDir = tempFolder.newFolder("renpy_v31_cache")
+        val res = RenPyWebPackBuilder.buildOrReuseInstantPack(
+            gameId = "straitened_test",
+            gameRoot = pcRoot,
+            modDirs = emptyList(),
+            cacheRoot = cacheDir,
+            progressiveStreaming = true,
+            forceRebuild = true
+        )
+        assertTrue(res.isSuccess)
+        val pack = res.getOrThrow()
+        assertTrue(pack.hasMainPy)
+        assertTrue(pack.hasRenPyPythonDir)
+
+        ZipFile(pack.zipFile).use { zf ->
+            val names = zf.entries().toList().map { it.name }.toSet()
+            assertTrue("main.py MUST be at ZIP root!", "main.py" in names)
+            assertTrue("renpy/bootstrap.py MUST be bundled!", "renpy/bootstrap.py" in names)
+            assertTrue("renpy/common/00start.rpy MUST be bundled!", "renpy/common/00start.rpy" in names)
+            assertTrue("game/script.rpy MUST be bundled!", "game/script.rpy" in names)
+            assertFalse("__pycache__ must be stripped", names.any { it.contains("__pycache__") })
+            assertFalse(".pyd native binaries must be stripped", names.any { it.endsWith(".pyd") })
+            assertFalse("mismatched .pyc must be stripped when .py exists", "renpy/legacy.pyc" in names)
+            val mainContent = zf.getInputStream(zf.getEntry("main.py")).bufferedReader().use { it.readText() }
+            assertTrue(mainContent.contains("renpy.bootstrap"))
+        }
+
+        // Also test fallback OFFICIAL_MAIN_PY synthesis when game folder has no root .py launcher
+        val minimalRoot = tempFolder.newFolder("MinimalVN")
+        File(minimalRoot, "game/script.rpy").apply { parentFile?.mkdirs(); writeText("label start:\n  'Hi'") }
+        val minRes = RenPyWebPackBuilder.buildOrReuseInstantPack(
+            gameId = "minimal_test",
+            gameRoot = minimalRoot,
+            modDirs = emptyList(),
+            cacheRoot = cacheDir,
+            forceRebuild = true
+        )
+        assertTrue(minRes.isSuccess)
+        ZipFile(minRes.getOrThrow().zipFile).use { zf ->
+            assertNotNull("Synthesized main.py MUST exist!", zf.getEntry("main.py"))
+        }
+    }
+
+    @Test
+    fun advancedAiSelfHealerClassifiesRealCrashesAndComputesHealthSnapshot() {
+        val mainPyDiag = WinPlaySelfHealer.analyzeErrorLog(
+            "[CRASH] Unpacking..../main: can't open file '//main.py': [Errno 44] No such file or directory"
+        )
+        assertEquals(AiRepairAction.REBUILD_RENPY_PACK_WITH_MAINPY, mainPyDiag.action)
+        assertTrue(mainPyDiag.confidencePercent >= 95)
+        assertTrue(mainPyDiag.autoApplicable)
+
+        val fetchDiag = WinPlaySelfHealer.analyzeErrorLog(
+            "[ERROR] TypeError: Failed to fetch at loadGameZip (http://127.0.0.1:49234/renpy-pre.js:364:34)"
+        )
+        assertEquals(AiRepairAction.RETRY_FRESH_LOOPBACK_PORT, fetchDiag.action)
+        assertTrue(fetchDiag.autoApplicable)
+
+        val netDiag = WinPlaySelfHealer.analyzeErrorLog(
+            "[CRASH] Downloading game data...Could not download game.zip: network error"
+        )
+        assertEquals(AiRepairAction.RETRY_FRESH_LOOPBACK_PORT, netDiag.action)
+
+        val oomDiag = WinPlaySelfHealer.analyzeErrorLog("WebAssembly.Memory: out of memory (RenderProcessGone)")
+        assertEquals(AiRepairAction.SWITCH_LOW_RAM_SAFE_MODE, oomDiag.action)
+        assertTrue(oomDiag.autoApplicable)
+
+        val webglDiag = WinPlaySelfHealer.analyzeErrorLog("PIXI WebGL context lost GL_INVALID_OPERATION")
+        assertEquals(AiRepairAction.SWITCH_RENDERER_CANVAS2D, webglDiag.action)
+
+        val assetDiag = WinPlaySelfHealer.analyzeErrorLog("Failed to load audio/bgm/town.ogg (404)")
+        assertEquals(AiRepairAction.ENABLE_CASE_INSENSITIVE_VFS, assetDiag.action)
+
+        val packDiag = WinPlaySelfHealer.analyzeErrorLog("Ren'Py Engine Pack not installed")
+        assertEquals(AiRepairAction.INSTALL_RENPY_PACK, packDiag.action)
+        assertFalse(packDiag.autoApplicable)
+
+        // Verify Health Snapshot aggregates crashes + missing permissions cleanly
+        val sampleGame = GameEntity(
+            id = "g_vn",
+            title = "StraitenedTimes",
+            engineTypeId = EngineType.RENPY_8.id,
+            engineVersion = "8.3",
+            rootPath = "/tmp/st",
+            treeUri = "",
+            entryRelativePath = "game",
+            saveDirPath = "/tmp/saves"
+        )
+        val sampleCrash = CrashLogEntity(
+            id = "c1",
+            gameId = "g_vn",
+            engineId = EngineType.RENPY_8.id,
+            summary = "can't open file '//main.py': [Errno 44]",
+            traceback = "[CRASH] Unpacking..../main: can't open file '//main.py'"
+        )
+        val snap = WinPlaySelfHealer.buildHealthSnapshot(
+            hasAllFilesAccess = true,
+            hasRenPyRuntimePack = true,
+            games = listOf(sampleGame),
+            mods = emptyList(),
+            snapshots = emptyList(),
+            crashes = listOf(sampleCrash),
+            cacheBytes = 12L * 1024L * 1024L
+        )
+        assertTrue(snap.healthScore < 95)
+        assertTrue(snap.diagnoses.any { it.action == AiRepairAction.REBUILD_RENPY_PACK_WITH_MAINPY })
+        assertTrue(snap.autoFixableCount >= 1)
     }
 }

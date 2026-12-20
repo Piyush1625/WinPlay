@@ -24,7 +24,9 @@ import io.ktor.utils.io.ByteWriteChannel
 import io.ktor.utils.io.writeFully
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.InetSocketAddress
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.URLDecoder
 import java.net.URLEncoder
 
@@ -292,7 +294,22 @@ class LocalGameServer(
         }
         engine.start(wait = false)
         server = engine
+        waitUntilListening(boundPort)
         return launchUrl
+    }
+
+    private fun waitUntilListening(port: Int) {
+        val deadline = System.currentTimeMillis() + 1800L
+        while (System.currentTimeMillis() < deadline) {
+            val ready = runCatching {
+                Socket().use { s ->
+                    s.connect(InetSocketAddress("127.0.0.1", port), 150)
+                    true
+                }
+            }.getOrDefault(false)
+            if (ready) return
+            runCatching { Thread.sleep(25L) }
+        }
     }
 
     fun stop() {

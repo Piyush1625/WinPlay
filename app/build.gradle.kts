@@ -23,8 +23,8 @@ android {
         applicationId = "com.winplay.core"
         minSdk = 26
         targetSdk = 35
-        versionCode = (System.getenv("WINPLAY_BUILD_NUMBER")?.toIntOrNull() ?: 300)
-        versionName = "3.0.0"
+        versionCode = (System.getenv("WINPLAY_BUILD_NUMBER")?.toIntOrNull() ?: 310)
+        versionName = "3.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

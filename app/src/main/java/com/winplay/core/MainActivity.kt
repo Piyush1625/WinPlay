@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
+import com.winplay.core.audit.AiRepairAction
 import com.winplay.core.audit.AuditFixAction
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.data.db.SaveSnapshotEntity
@@ -45,6 +46,7 @@ import com.winplay.core.scanner.EngineType
 import com.winplay.core.scanner.ExecutionBackend
 import com.winplay.core.scanner.SafPathResolver
 import com.winplay.core.ui.WinPlayViewModel
+import com.winplay.core.ui.components.AiHealCenterDialog
 import com.winplay.core.ui.components.BugAuditDialog
 import com.winplay.core.ui.components.DockDestination
 import com.winplay.core.ui.components.WinPlayAtmosphericCanvas
@@ -354,6 +356,8 @@ private fun AmoledConsoleRootShell(
     val statusMsg by viewModel.statusMessage.collectAsState()
     val auditReport by viewModel.auditReport.collectAsState()
     val auditRunning by viewModel.auditRunning.collectAsState()
+    val aiHealthSnapshot by viewModel.aiHealthSnapshot.collectAsState()
+    val aiHealRunning by viewModel.aiHealRunning.collectAsState()
     val cacheSizeBytes by viewModel.cacheSizeBytes.collectAsState()
     val rtpSlots by viewModel.rtpSlots.collectAsState()
     val selfHealEvents by viewModel.selfHealEvents.collectAsState()
@@ -437,7 +441,7 @@ private fun AmoledConsoleRootShell(
                     windowsContainers = windowsContainers,
                     onBack = { selectedGameId = null },
                     onPlay = { openCheats -> onLaunchGame(activeDetailGame, false, openCheats) },
-                    onRunBugAudit = viewModel::runAutonomousSelfHeal,
+                    onRunBugAudit = { viewModel.openAiHealCenter(hasAllFilesAccess) },
                     onExportDiagnosticBundle = { onPickExportDiagnostics(activeDetailGame) },
                     onUpdateCollectionTag = { tag -> viewModel.updateCollectionTag(activeDetailGame.id, tag) },
                     onSetScreenshotAsCover = { path -> viewModel.setScreenshotAsCover(activeDetailGame.id, path) },
@@ -490,7 +494,7 @@ private fun AmoledConsoleRootShell(
                         onToggleGridView = viewModel::setLibraryGridView,
                         onSortModeChange = viewModel::setLibrarySortMode,
                         onRequestAllFilesAccess = onRequestAllFilesAccess,
-                        onRunSelfHealAndAudit = viewModel::runAutonomousSelfHeal,
+                        onRunSelfHealAndAudit = { viewModel.openAiHealCenter(hasAllFilesAccess) },
                         onPickSingleGameFolder = onPickSingleGameFolder,
                         onPickLibraryParentFolder = onPickLibraryParentFolder,
                         onPickZipArchive = onPickZipArchive,
@@ -538,12 +542,12 @@ private fun AmoledConsoleRootShell(
                     4 -> SettingsScreen(
                         settings = settings,
                         hasAllFilesAccess = hasAllFilesAccess,
-                        auditRunning = auditRunning,
+                        auditRunning = auditRunning || aiHealRunning,
                         cacheSizeBytes = cacheSizeBytes,
                         selfHealEvents = selfHealEvents,
                         connectedControllers = controllers,
                         windowsContainers = windowsContainers,
-                        onRunSelfHealAndAudit = viewModel::runAutonomousSelfHeal,
+                        onRunSelfHealAndAudit = { viewModel.openAiHealCenter(hasAllFilesAccess) },
                         onExportDiagnosticBundle = { onPickExportDiagnostics(null) },
                         onClearPackCache = viewModel::clearPackCache,
                         onPickCloudSyncFolder = onPickCloudSyncFolder,
@@ -584,11 +588,43 @@ private fun AmoledConsoleRootShell(
             modifier = Modifier.align(Alignment.TopCenter)
         )
 
+        aiHealthSnapshot?.let { snapshot ->
+            AiHealCenterDialog(
+                snapshot = snapshot,
+                isHealing = aiHealRunning,
+                onDeepAutoHealAll = { viewModel.runDeepAiAutoHeal(hasAllFilesAccess) },
+                onApplyDiagnosisFix = { diag ->
+                    when (diag.action) {
+                        AiRepairAction.REQUEST_STORAGE_ACCESS -> {
+                            viewModel.dismissAiHealCenter()
+                            onRequestAllFilesAccess()
+                        }
+                        AiRepairAction.INSTALL_RENPY_PACK -> {
+                            viewModel.dismissAiHealCenter()
+                            selectedGameId = null
+                            currentTab = 1
+                        }
+                        else -> viewModel.applyAiDiagnosisFix(diag, hasAllFilesAccess)
+                    }
+                },
+                onRefreshScan = { viewModel.openAiHealCenter(hasAllFilesAccess) },
+                onOpenFullAudit = {
+                    viewModel.dismissAiHealCenter()
+                    viewModel.runBugAudit()
+                },
+                onExportDiagnosticZip = {
+                    viewModel.dismissAiHealCenter()
+                    onPickExportDiagnostics(activeDetailGame)
+                },
+                onDismiss = viewModel::dismissAiHealCenter
+            )
+        }
+
         auditReport?.let { report ->
             BugAuditDialog(
                 report = report,
                 isRunning = auditRunning,
-                onReRun = viewModel::runAutonomousSelfHeal,
+                onReRun = viewModel::runBugAudit,
                 onDismiss = viewModel::dismissAuditReport,
                 onFixAction = { action ->
                     when (action) {
