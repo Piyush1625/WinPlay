@@ -65,8 +65,15 @@ object PluginVersionMatcher {
         return installed
             .map { plugin ->
                 val baseScore = scoreMatch(requiredEngineId, detectedVersion, plugin.engineId, plugin.supportedVersions)
-                // Prefer integrated WinPlay SDK / In-App Runtime Packs slightly over generic standalone apps when tied
-                val bonus = if (plugin.isInAppRuntimePack) 8 else if (!plugin.isCompanionStandaloneApp) 5 else 0
+                // Native Modular Plugin Model:
+                // 1. WinPlay SDK Native Plugin APK (+20)
+                // 2. Standalone Native Companion Engine APK (+14)
+                // 3. In-App WebAssembly Runtime Pack (+0 fallback)
+                val bonus = when {
+                    !plugin.isInAppRuntimePack && !plugin.isCompanionStandaloneApp -> 20
+                    plugin.isCompanionStandaloneApp -> 14
+                    else -> 0
+                }
                 plugin to (if (baseScore > 0) baseScore + bonus else 0)
             }
             .filter { it.second > 0 }
@@ -82,7 +89,8 @@ object PluginVersionMatcher {
         return catalog
             .map { entry ->
                 val base = scoreMatch(requiredEngineId, detectedVersion, entry.engineId, entry.supportedEngineVersions)
-                val bonus = if (entry.packageType == "RUNTIME_PACK") 10 else 0
+                // Recommend Native ARM64 Plugin APKs first; WebAssembly packs remain available as fallback
+                val bonus = if (entry.packageType == "APK_PLUGIN") 15 else 0
                 entry to (if (base > 0) base + bonus else 0)
             }
             .filter { it.second > 0 }

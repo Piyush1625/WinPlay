@@ -85,8 +85,8 @@ fun PluginHubScreen(
 
     val filtered = remember(items, segIndex, search) {
         val tabBase = when (segIndex) {
-            0 -> items.filter { it.entry.packageType == "RUNTIME_PACK" || it.entry.engineId.startsWith("renpy") }
-            1 -> items.filter { it.entry.packageType != "RUNTIME_PACK" && !it.entry.engineId.startsWith("renpy") }
+            0 -> items.filter { it.entry.packageType != "RUNTIME_PACK" }
+            1 -> items.filter { it.entry.packageType == "RUNTIME_PACK" }
             else -> emptyList()
         }
         if (search.isBlank()) tabBase
@@ -126,10 +126,39 @@ fun PluginHubScreen(
 
         item {
             WinPlaySegmentedBar(
-                options = listOf("Ren'Py", "Native APK", "RTP Vault", "Built-In"),
+                options = listOf("Native APKs", "Web Packs", "RTP Vault", "Built-In"),
                 selectedIndex = segIndex,
                 onSelect = { segIndex = it }
             )
+        }
+
+        if (segIndex == 0) {
+            item {
+                WinPlayGlassCard(
+                    accentColor = WinPlayColors.RenPyViolet,
+                    cornerRadius = 15.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(14.dp)
+                    ) {
+                        Text(
+                            text = "NATIVE MODULAR PLUGIN MODEL • TRACK B",
+                            color = WinPlayColors.RenPyViolet,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 0.8.sp
+                        )
+                        Text(
+                            text = "Install standalone ARM64 engine APKs once for instant ~2s boot. Heavy Ren'Py, RPG Maker XP/VX/Ace, 2000/2003, and Godot games read directly from disk via native C++/SDL2/Python with zero ZIP packing and zero WebView RAM limits.",
+                            color = WinPlayColors.TextSecondary,
+                            fontSize = 11.5.sp
+                        )
+                    }
+                }
+            }
         }
 
         when (segIndex) {

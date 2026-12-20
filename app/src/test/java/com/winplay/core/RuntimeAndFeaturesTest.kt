@@ -470,4 +470,64 @@ class RuntimeAndFeaturesTest {
         assertEquals("GDT4", EngineType.GODOT_4.serialCode)
         assertEquals("WIN", EngineType.WINDOWS_EXE.serialCode)
     }
+
+    @Test
+    fun nativePluginModelPrioritizesNativeApkOverWebAssemblyFallback() {
+        val webPack = InstalledPluginInfo(
+            packageName = "winplay.runtime.renpy_8",
+            activityClassName = "",
+            engineId = "renpy_8",
+            displayName = "Ren'Py 8.3 Web Pack",
+            apiVersion = 1,
+            supportedVersions = listOf("8.3", "*"),
+            versionName = "8.3.7",
+            versionCode = 837,
+            isInAppRuntimePack = true,
+            isCompanionStandaloneApp = false
+        )
+        val companionNative = InstalledPluginInfo(
+            packageName = "org.renpy.android",
+            activityClassName = "",
+            engineId = "renpy_8",
+            displayName = "Ren'Py 8.6 Native ARM64",
+            apiVersion = 1,
+            supportedVersions = listOf("8.6", "8.3", "*"),
+            versionName = "8.6.1",
+            versionCode = 861,
+            isInAppRuntimePack = false,
+            isCompanionStandaloneApp = true
+        )
+        val sdkNative = InstalledPluginInfo(
+            packageName = "com.winplay.plugin.renpy8",
+            activityClassName = ".RenPyNativeActivity",
+            engineId = "renpy_8",
+            displayName = "WinPlay SDK Ren'Py Native",
+            apiVersion = 1,
+            supportedVersions = listOf("8.3", "*"),
+            versionName = "8.3.7",
+            versionCode = 837,
+            isInAppRuntimePack = false,
+            isCompanionStandaloneApp = false
+        )
+
+        val pickedWithCompanion = PluginVersionMatcher.findBestInstalled(
+            installed = listOf(webPack, companionNative),
+            requiredEngineId = "renpy_8",
+            detectedVersion = "renpy-8.3"
+        )
+        assertEquals("org.renpy.android", pickedWithCompanion?.packageName)
+
+        val pickedWithSdk = PluginVersionMatcher.findBestInstalled(
+            installed = listOf(webPack, companionNative, sdkNative),
+            requiredEngineId = "renpy_8",
+            detectedVersion = "renpy-8.3"
+        )
+        assertEquals("com.winplay.plugin.renpy8", pickedWithSdk?.packageName)
+
+        val catalog = PluginHubRepository.EMBEDDED_DIRECT_MANIFEST.plugins
+        val recommended = PluginVersionMatcher.findBestCatalogEntry(catalog, "renpy_8", "renpy-8.3")
+        assertNotNull(recommended)
+        assertEquals("APK_PLUGIN", recommended!!.packageType)
+        assertEquals("winplay-apk-renpy-native", recommended.id)
+    }
 }

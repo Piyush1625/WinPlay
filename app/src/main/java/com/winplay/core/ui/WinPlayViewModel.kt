@@ -38,6 +38,7 @@ import com.winplay.sdk.WinPlayCheatProfile
 import com.winplay.sdk.WinPlayGamepadProfile
 import com.winplay.sdk.WinPlayLaunchRequest
 import com.winplay.sdk.WinPlayPerformanceProfile
+import com.winplay.sdk.WinPlayContract
 import com.winplay.sdk.WinPlayPluginCatalogEntry
 import com.winplay.sdk.WinPlayPluginHelper
 import com.winplay.sdk.WinPlayTouchLayout
@@ -406,14 +407,39 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
     fun launchCompanionEngineApp(plugin: InstalledPluginInfo, game: GameEntity) {
         val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("WinPlay Game Folder", game.rootPath))
+        val rtpRoot = settings.value.rtpRootPath
         val launchIntent = app.packageManager.getLaunchIntentForPackage(plugin.packageName)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             putExtra("winplay.game_dir", game.rootPath)
             putExtra("winplay.game_title", game.title)
+            putExtra("winplay.save_dir", game.saveDirPath)
+            when (plugin.engineId) {
+                WinPlayContract.ENGINE_EASYRPG -> {
+                    putExtra("project_path", game.rootPath)
+                    putExtra("save_path", game.saveDirPath)
+                    if (rtpRoot.isNotBlank()) putExtra("rtp_path", rtpRoot)
+                }
+                WinPlayContract.ENGINE_MKXP_Z -> {
+                    putExtra("game_folder", game.rootPath)
+                    putExtra("game_path", game.rootPath)
+                    putExtra("save_path", game.saveDirPath)
+                    if (rtpRoot.isNotBlank()) putExtra("rtp_path", rtpRoot)
+                }
+                WinPlayContract.ENGINE_RENPY_8, WinPlayContract.ENGINE_RENPY_7 -> {
+                    putExtra("game_path", game.rootPath)
+                    putExtra("game_dir", game.rootPath)
+                    putExtra("renpy_path", game.rootPath)
+                    putExtra("save_path", game.saveDirPath)
+                }
+                WinPlayContract.ENGINE_GODOT_4, WinPlayContract.ENGINE_GODOT_3 -> {
+                    putExtra("command_line_args", arrayOf("--path", game.rootPath))
+                    putExtra("project_path", game.rootPath)
+                }
+            }
         }
         if (launchIntent != null) {
             runCatching { app.startActivity(launchIntent) }
-            _statusMessage.value = "Opened ${plugin.displayName} • Copied game path to clipboard"
+            _statusMessage.value = "Launched ${plugin.displayName} (Native ARM64) • Game path passed & copied"
         } else {
             _statusMessage.value = "${plugin.displayName} could not be launched"
         }

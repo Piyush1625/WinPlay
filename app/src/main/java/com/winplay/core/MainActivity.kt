@@ -262,9 +262,13 @@ class MainActivity : ComponentActivity() {
         val engine = EngineType.byId(game.engineTypeId)
         val settings = viewModel.settings.value
 
+        // Native Modular Plugin Model: always prefer an installed Native ARM64 Plugin APK for Track B engines (Ren'Py, RGSS, 2K3, Godot).
         if ((engine == EngineType.RENPY_8 || engine == EngineType.RENPY_7) && !openLayoutEditor && !openCheatsDrawer) {
             val nativeApk = viewModel.installedPlugins.value.firstOrNull {
-                !it.isInAppRuntimePack && it.engineId == engine.pluginEngineId
+                !it.isInAppRuntimePack && (
+                    it.engineId == engine.pluginEngineId ||
+                        (engine == EngineType.RENPY_7 && it.engineId == EngineType.RENPY_8.pluginEngineId)
+                    )
             }
             if (nativeApk != null) {
                 launchPluginOrCompanion(game, nativeApk)
@@ -527,7 +531,7 @@ private fun ObsidianConsoleRootShell(
                         gridView = settings.libraryGridView,
                         sortMode = settings.librarySortMode,
                         hasAllFilesAccess = hasAllFilesAccess,
-                        canLaunchInApp = viewModel::canLaunchInAppEngine,
+                        canLaunchInApp = { g -> viewModel.canLaunchInAppEngine(g) || viewModel.findInstalledPluginFor(g) != null },
                         onSearchChange = viewModel::setSearchQuery,
                         onEngineFilterChange = viewModel::setEngineFilter,
                         onToggleGridView = viewModel::setLibraryGridView,
