@@ -191,6 +191,11 @@ def main() -> None:
         shutil.rmtree(JAVA_OUT)
     shutil.copytree(rapt_java_src, JAVA_OUT)
 
+    # Remove unused RenPyFileProvider.java (WinPlay Core already registers its own FileProvider)
+    fp_java = os.path.join(JAVA_OUT, "org", "renpy", "android", "RenPyFileProvider.java")
+    if os.path.isfile(fp_java):
+        os.remove(fp_java)
+
     # Disable Play Store IAP & Play Asset Packs in Constants.java
     constants_java = os.path.join(JAVA_OUT, "org", "renpy", "android", "Constants.java")
     with open(constants_java, "w", encoding="utf-8") as f:
@@ -236,8 +241,12 @@ def main() -> None:
     assert sdk_renpy_dir, "Could not locate renpy/ in SDK!"
     sdk_root = os.path.dirname(sdk_renpy_dir)
 
-    # Find RAPT Android Python stdlib (contains android/, jnius/, stdlib)
-    rapt_pylib_dir = find_first_dir(
+    # Find RAPT Android Python packages (android/, jnius/) & SDK Python 3.12 stdlib
+    rapt_android_pkg_parent = find_first_dir(
+        rapt_dir,
+        lambda dp, dns, fns: "android" in dns and os.path.isfile(os.path.join(dp, "android", "apk.py"))
+    )
+    rapt_pylib_dir = rapt_android_pkg_parent or find_first_dir(
         rapt_dir,
         lambda dp, dns, fns: os.path.basename(dp).startswith("python3.") and ("android" in dns or "jnius" in dns or "os.py" in fns or "os.pyc" in fns)
     )
@@ -245,8 +254,8 @@ def main() -> None:
         sdk_root,
         lambda dp, dns, fns: os.path.basename(dp).startswith("python3.") and ("os.py" in fns or "os.pyc" in fns or "encodings" in dns)
     )
-    print(f"[found] RAPT pylib: {rapt_pylib_dir}")
-    print(f"[found] SDK pylib:  {sdk_pylib_dir}")
+    print(f"[found] RAPT android/jnius pylib: {rapt_pylib_dir}")
+    print(f"[found] SDK pylib:                {sdk_pylib_dir}")
 
     private_stage = os.path.join(work, "private_stage")
     if os.path.isdir(private_stage):
