@@ -35,3 +35,14 @@
 -dontwarn java.lang.management.**
 -dontwarn javax.naming.**
 -dontwarn sun.misc.**
+
+# CRITICAL: Keep embedded native Ren'Py 8.6.1 RAPT + SDL2 + PyJNIus classes for librenpython.so JNI
+-keep class org.libsdl.app.** { *; }
+-keep class org.renpy.android.** { *; }
+-keep class org.jnius.** { *; }
+-keep class org.kamranzafar.jtar.** { *; }
+-keep class com.winplay.core.runtime.NativeRenPyActivity { *; }
+-dontwarn org.libsdl.app.**
+-dontwarn org.renpy.android.**
+-dontwarn org.renpy.iap.**
+-dontwarn com.google.android.play.**

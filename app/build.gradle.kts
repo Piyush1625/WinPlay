@@ -77,6 +77,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            keepDebugSymbols += "**/*.so"
+        }
         resources {
             excludes += listOf(
                 "META-INF/INDEX.LIST",
@@ -100,6 +104,7 @@ android {
 
 dependencies {
     implementation(project(":winplay-sdk"))
+    implementation(project(":renpy-native"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)

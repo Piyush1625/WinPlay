@@ -41,6 +41,7 @@ import com.winplay.core.plugin.InstalledPluginInfo
 import com.winplay.core.plugin.PluginDownloadState
 import com.winplay.core.runtime.ConnectedGamepadMonitor
 import com.winplay.core.runtime.GameRunnerActivity
+import com.winplay.core.runtime.NativeRenPyActivity
 import com.winplay.core.scanner.EngineType
 import com.winplay.core.scanner.ExecutionBackend
 import com.winplay.core.scanner.SafPathResolver
@@ -262,8 +263,22 @@ class MainActivity : ComponentActivity() {
         val engine = EngineType.byId(game.engineTypeId)
         val settings = viewModel.settings.value
 
-        // Native Modular Plugin Model: always prefer an installed Native ARM64 Plugin APK for Track B engines (Ren'Py, RGSS, 2K3, Godot).
+        // All-In-One Built-In Native ARM64 Ren'Py 8.6.1 Engine (runs inside WinPlay :renpy process — zero separate app, zero WebView OOM).
         if ((engine == EngineType.RENPY_8 || engine == EngineType.RENPY_7) && !openLayoutEditor && !openCheatsDrawer) {
+            if (NativeRenPyActivity.isBundled()) {
+                if (settings.autoBackupSavesOnLaunch) {
+                    viewModel.createSaveSnapshot(game, "Auto-Backup Before Play")
+                }
+                startActivity(
+                    NativeRenPyActivity.createIntent(
+                        context = this,
+                        gameDirPath = game.rootPath,
+                        saveDirPath = game.saveDirPath,
+                        gameTitle = game.title
+                    )
+                )
+                return
+            }
             val nativeApk = viewModel.installedPlugins.value.firstOrNull {
                 !it.isInAppRuntimePack && (
                     it.engineId == engine.pluginEngineId ||

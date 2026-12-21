@@ -30,6 +30,9 @@ jobs:
       - name: Validate Plugin Hub JSON Manifest
         run: python3 -m json.tool hub/plugins.json > /dev/null
 
+      - name: Bundle Official Open-Source Ren'Py 8.6.1 Native ARM64 Engine
+        run: python3 scripts/bundle_renpy_native.py
+
       - name: Run SDK & Core Unit Tests
         run: gradle :winplay-sdk:testDebugUnitTest :app:testDebugUnitTest --stacktrace
 

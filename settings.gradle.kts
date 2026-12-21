@@ -22,5 +22,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "WinPlay"
 include(":winplay-sdk")
+include(":renpy-native")
 include(":app")
 include(":sample-plugin-stub")

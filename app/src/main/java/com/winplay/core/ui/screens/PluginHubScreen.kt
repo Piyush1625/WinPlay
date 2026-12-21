@@ -208,6 +208,8 @@ fun PluginHubScreen(
             3 -> {
                 item {
                     WinPlayGroupedCard(title = "Pre-Installed Built-In Engines") {
+                        BuiltInCoreRow("Ren'Py 8.6 Native ARM64", "Embedded Python 3.12 + SDL2 + OpenGL ES • Zero WebView OOM, runs inside WinPlay")
+                        WinPlayGroupDivider()
                         BuiltInCoreRow("RPG Maker MZ", "rmmz_core.js • Sync nw.js/fs + 60 FPS Pacer + 15 Cheats")
                         WinPlayGroupDivider()
                         BuiltInCoreRow("RPG Maker MV", "www/ & root layout • .rpgmvp Decrypter + Live Cheats")

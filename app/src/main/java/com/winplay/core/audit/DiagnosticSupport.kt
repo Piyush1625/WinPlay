@@ -8,6 +8,7 @@ import android.os.StatFs
 import com.winplay.core.data.db.GameEntity
 import com.winplay.core.plugin.RuntimePackManager
 import com.winplay.core.runtime.ModOverlayVfs
+import com.winplay.core.runtime.NativeRenPyActivity
 import com.winplay.core.runtime.RenPyWebPackBuilder
 import com.winplay.core.runtime.RpaVirtualReader
 import com.winplay.core.runtime.RuntimeConsoleEntry
@@ -94,7 +95,7 @@ object PreFlightChecker {
                         }.getOrDefault(0L)
                         val approxMb = approxBytes / (1024L * 1024L)
                         items += PreFlightCheckItem("Ren'Py Game Directory", "Verified '${gDir.name}/' (${approxMb} MB) on storage.", PreFlightStatus.READY)
-                        if (approxMb > 150L && !hasExternalPluginOrContainer) {
+                        if (approxMb > 150L && !hasExternalPluginOrContainer && !NativeRenPyActivity.isBundled()) {
                             items += PreFlightCheckItem(
                                 "Large VN (${approxMb} MB) — Track B Recommended",
                                 "Titles over 150 MB may trigger Android WebView OOM in Track A. Install the Track B Native ARM64 Ren'Py Plugin for instant ~2s boot.",
@@ -112,7 +113,9 @@ object PreFlightChecker {
                     }
                     val hasPack = runtimePacks.getRuntimeDir(engine.pluginEngineId) != null ||
                         runtimePacks.getRuntimeDir(EngineType.RENPY_8.pluginEngineId) != null
-                    items += if (hasPack || hasExternalPluginOrContainer) {
+                    items += if (NativeRenPyActivity.isBundled()) {
+                        PreFlightCheckItem("Built-In Native ARM64 Ren'Py 8.6.1", "Embedded inside WinPlay — zero separate app, zero WebView OOM.", PreFlightStatus.READY)
+                    } else if (hasPack || hasExternalPluginOrContainer) {
                         PreFlightCheckItem("Ren'Py Runtime", "Installed and ready to launch.", PreFlightStatus.READY)
                     } else {
                         PreFlightCheckItem(

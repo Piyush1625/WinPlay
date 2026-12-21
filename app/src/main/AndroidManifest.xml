@@ -67,6 +67,16 @@
             android:launchMode="singleTop"
             android:theme="@style/Theme.WinPlay.Fullscreen" />
 
+        <activity
+            android:name=".runtime.NativeRenPyActivity"
+            android:alwaysRetainTaskState="true"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density"
+            android:exported="false"
+            android:hardwareAccelerated="true"
+            android:process=":renpy"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/Theme.WinPlay.Fullscreen" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

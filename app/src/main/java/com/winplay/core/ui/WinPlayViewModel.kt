@@ -27,6 +27,7 @@ import com.winplay.core.plugin.RuntimePackManager
 import com.winplay.core.plugin.WindowsContainerApp
 import com.winplay.core.runtime.ModConflictInfo
 import com.winplay.core.runtime.ModOverlayVfs
+import com.winplay.core.runtime.NativeRenPyActivity
 import com.winplay.core.runtime.RenPyWebPackBuilder
 import com.winplay.core.saves.RpgSaveEditor
 import com.winplay.core.saves.RpgSaveSummary
@@ -372,6 +373,7 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
         val engine = EngineType.byId(game.engineTypeId)
         if (engine.backend == ExecutionBackend.BUILTIN_WEBVIEW) return true
         if (engine == EngineType.RENPY_8 || engine == EngineType.RENPY_7) {
+            if (NativeRenPyActivity.isBundled()) return true
             return app.runtimePacks.getRuntimeDir(engine.pluginEngineId) != null ||
                 app.runtimePacks.getRuntimeDir(EngineType.RENPY_8.pluginEngineId) != null
         }
