@@ -133,6 +133,7 @@ class PluginDiscoveryService(
         CompanionSpec("com.bookerrues9.mkxpz", WinPlayContract.ENGINE_MKXP_Z, "mkxp-z Native Runtime", listOf("rmxp", "rmvx", "rmvxace", "*")),
         CompanionSpec("org.godotengine.editor.v4", WinPlayContract.ENGINE_GODOT_4, "Godot 4.x Android", listOf("4.8", "4.4", "4.3", "4.2", "*")),
         CompanionSpec("org.godotengine.editor.v3", WinPlayContract.ENGINE_GODOT_3, "Godot 3.x Android", listOf("3.6", "3.5", "*")),
+        CompanionSpec("org.renpy.engine", WinPlayContract.ENGINE_RENPY_8, "Ren'Py 8.6 Native ARM64 Engine", listOf("8.6", "8.3", "8.2", "8.1", "8.0", "*")),
         CompanionSpec("org.renpy.android", WinPlayContract.ENGINE_RENPY_8, "Ren'Py Native Android Port", listOf("8.6", "8.3", "8.2", "*"))
     )
 

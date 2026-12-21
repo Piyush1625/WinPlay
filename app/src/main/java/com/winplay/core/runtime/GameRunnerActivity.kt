@@ -1353,10 +1353,11 @@ private fun GameRunnerHostScreen(
                             )
                         }
 
+                        val isRenPyTitle = EngineType.byId(game.engineTypeId).let { it == EngineType.RENPY_8 || it == EngineType.RENPY_7 }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (missingEnginePack) {
+                            if (missingEnginePack || (rendererCrashedMessage != null && isRenPyTitle)) {
                                 WinPlayPlasmaButton(
-                                    text = "Open Engines",
+                                    text = if (isRenPyTitle) "Install Native Plugin" else "Open Engines",
                                     onClick = onOpenEnginesHub,
                                     icon = WinPlayIcons.EngineHub,
                                     style = PlasmaButtonStyle.PRIMARY,

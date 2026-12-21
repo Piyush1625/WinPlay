@@ -486,7 +486,7 @@ class RuntimeAndFeaturesTest {
             isCompanionStandaloneApp = false
         )
         val companionNative = InstalledPluginInfo(
-            packageName = "org.renpy.android",
+            packageName = "org.renpy.engine",
             activityClassName = "",
             engineId = "renpy_8",
             displayName = "Ren'Py 8.6 Native ARM64",
@@ -515,7 +515,7 @@ class RuntimeAndFeaturesTest {
             requiredEngineId = "renpy_8",
             detectedVersion = "renpy-8.3"
         )
-        assertEquals("org.renpy.android", pickedWithCompanion?.packageName)
+        assertEquals("org.renpy.engine", pickedWithCompanion?.packageName)
 
         val pickedWithSdk = PluginVersionMatcher.findBestInstalled(
             installed = listOf(webPack, companionNative, sdkNative),

@@ -415,7 +415,7 @@ class PluginHubRepository(
                     engineId = WinPlayContract.ENGINE_RENPY_8,
                     displayName = "Ren'Py 8.6 Native ARM64 Plugin",
                     description = "RECOMMENDED: Full native ARM64 OpenGL ES / SDL2 / Python 3 Ren'Py Android plugin APK. Boots large PC visual novels directly from storage in ~2 seconds with zero ZIP packing or WebView OOM.",
-                    packageName = "org.renpy.android",
+                    packageName = "org.renpy.engine",
                     versionName = "8.6.1",
                     versionCode = 861,
                     apiVersion = 1,

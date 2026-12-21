@@ -439,7 +439,11 @@ class WinPlayViewModel(application: Application) : AndroidViewModel(application)
         }
         if (launchIntent != null) {
             runCatching { app.startActivity(launchIntent) }
-            _statusMessage.value = "Launched ${plugin.displayName} (Native ARM64) • Game path passed & copied"
+            _statusMessage.value = if (plugin.packageName == "org.renpy.engine" && !game.rootPath.contains("RenPyProjects", ignoreCase = true)) {
+                "Opened ${plugin.displayName} • Move game folder into /RenPyProjects to play natively"
+            } else {
+                "Launched ${plugin.displayName} (Native ARM64) • Game path passed & copied"
+            }
         } else {
             _statusMessage.value = "${plugin.displayName} could not be launched"
         }
