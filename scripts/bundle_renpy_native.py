@@ -191,10 +191,16 @@ def main() -> None:
         shutil.rmtree(JAVA_OUT)
     shutil.copytree(rapt_java_src, JAVA_OUT)
 
-    # Remove unused RenPyFileProvider.java (WinPlay Core already registers its own FileProvider)
+    # Keep RenPyFileProvider as a clean FileProvider subclass without requiring R.xml.file_paths
     fp_java = os.path.join(JAVA_OUT, "org", "renpy", "android", "RenPyFileProvider.java")
-    if os.path.isfile(fp_java):
-        os.remove(fp_java)
+    with open(fp_java, "w", encoding="utf-8") as f:
+        f.write(
+            "package org.renpy.android;\n\n"
+            "import androidx.core.content.FileProvider;\n\n"
+            "public class RenPyFileProvider extends FileProvider {\n"
+            "    public RenPyFileProvider() { super(); }\n"
+            "}\n"
+        )
 
     # Disable Play Store IAP & Play Asset Packs in Constants.java
     constants_java = os.path.join(JAVA_OUT, "org", "renpy", "android", "Constants.java")

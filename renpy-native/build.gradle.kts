@@ -31,6 +31,7 @@ dependencies {
     implementation("com.google.android.play:asset-delivery:2.3.0")
     implementation("com.google.android.play:age-signals:0.0.3")
     implementation("androidx.activity:activity:1.9.3")
+    implementation("androidx.core:core:1.15.0")
     implementation("org.slf4j:slf4j-api:2.0.17")
     implementation(libs.slf4j.android)
 }
